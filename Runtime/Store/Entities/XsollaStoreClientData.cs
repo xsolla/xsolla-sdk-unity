@@ -967,8 +967,9 @@ namespace Xsolla.SDK.Store
         /// <summary>
         /// External transaction token (optional). Binds the order to a transaction created outside
         /// of the SDK.
-        /// <para/><b>Only supported on Android.</b> Supplying it on Windows, Mac, Linux, WebGL, or
-        /// iOS fails the purchase with an error instead of being silently dropped.
+        /// <para/><b>Supported on Android and iOS.</b> On iOS it is Apple's external purchase token, and a purchase
+        /// that also sets a payment token, or runs in Web Shop mode, fails with an error. Supplying it on Windows,
+        /// Mac, Linux or WebGL fails the purchase with an error instead of being silently dropped.
         /// </summary>
         [CanBeNull] public string externalTransactionToken = null;
 

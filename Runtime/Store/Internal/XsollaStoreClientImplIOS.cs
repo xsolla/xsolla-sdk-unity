@@ -263,22 +263,22 @@ namespace Xsolla.SDK.Store
         #region Purchase
         
         [DllImport("__Internal")]
-        private static extern void _XsollaUnityBridgePurchase(string sku, string developerPayload, string externalId, int paymentMethod, string paymentToken, bool allowTokenOnlyFinishedStatusWithoutOrderId, XsollaClientBridgeHelpersIOS.XsollaUnityBridgeJsonCallbackDelegate callback, Int64 callbackData);
+        private static extern void _XsollaUnityBridgePurchase(string sku, string developerPayload, string externalId, int paymentMethod, string paymentToken, bool allowTokenOnlyFinishedStatusWithoutOrderId, string externalTransactionToken, XsollaClientBridgeHelpersIOS.XsollaUnityBridgeJsonCallbackDelegate callback, Int64 callbackData);
         public void PurchaseProduct(string sku, string developerPayload, XsollaStoreClientPurchaseArgs args, PurchaseProductResultFunc onSuccess, ErrorFunc onError)
         {
 	        var finalDeveloperPayload = developerPayload ?? args.developerPayload;
 
-            // TODO: forward `args.externalTransactionToken` to the native bridge. Both
-            // `_XsollaUnityBridgePurchase` and its Objective-C counterpart need the extra argument
-            // before the token can be applied here; until then it is reported as unsupported.
-            if (!string.IsNullOrEmpty(args.externalTransactionToken))
+            // The token goes with the order the SDK creates. A Pay Station token purchase pays an order created
+            // elsewhere, so the token has nothing to attach to.
+            if (!string.IsNullOrEmpty(args.externalTransactionToken) && !string.IsNullOrEmpty(args.paymentToken))
             {
-                onError?.Invoke("External transaction token is not supported on iOS yet");
+                onError?.Invoke("External transaction token can't be passed with a payment token purchase");
                 return;
             }
 
             _XsollaUnityBridgePurchase(
                 sku, finalDeveloperPayload, args.externalId, args.paymentMethodId ?? -1, args.paymentToken, args.allowTokenOnlyFinishedStatusWithoutOrderId,
+                args.externalTransactionToken,
                 callback: XsollaClientBridgeHelpersIOS.OnXsollaUnityBridgeJsonCallback, 
                 callbackData: XsollaClientBridgeHelpersIOS.CreateCallbackData("Purchase",
                     onSuccess: result =>

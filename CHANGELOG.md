@@ -1,3 +1,14 @@
+## [3.1.26] - 2026-12-01
+
+### Changed
+
+- iOS: updated SDK to `3.15.0`
+- iOS: `XsollaStoreClientPurchaseArgs.Builder.SetExternalTransactionToken` now passes Apple's external purchase token with the order, instead of failing the purchase
+
+### Fixed
+
+- iOS: a purchase still open at `Deinitialize` or a repeated `Initialize` now fails with `Aborted`
+
 ## [3.1.25] - 2026-11-27
 
 ### Added

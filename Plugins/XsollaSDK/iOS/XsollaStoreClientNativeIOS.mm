@@ -147,7 +147,16 @@ static SKLogLevel XsollaParseLogLevelFromCString(const char* jsonCStr) {
 @property (nonatomic,assign,nullable) XsollaUnityBridgeJsonCallbackDelegate paymentEventCallback;
 @property (nonatomic) int64_t paymentEventCallbackData;
 
-@property (nonatomic,strong,nonnull) NSMutableArray<void (^)(void)>* pendingProductRequests;
+// Product requests waiting for the native login. Each block starts its request when called with nil, or answers it
+// with the given error instead.
+@property (nonatomic,strong,nonnull) NSMutableArray<void (^)(NSString* _Nullable abortError)>* pendingProductRequests;
+
+// Purchases started in this session that are still waiting for a result, and those of ended sessions that were
+// answered as aborted. Weak, compared by identity: a finished payment drops out by itself. Not reset between
+// sessions, so a late result of an aborted purchase is still recognized after the next Initialize.
+@property (nonatomic,strong,nonnull) NSHashTable<SKPayment*>* openPayments;
+@property (nonatomic,strong,nonnull) NSHashTable<SKPayment*>* abortedPayments;
+@property (nonatomic,strong,nonnull) NSMutableSet<NSString*>* abortedPaystationTokens;
 @property (nonatomic) BOOL requiresLoginForPersonalizedProducts;
 @property (nonatomic) BOOL isLoggedInToPaymentQueue;
 
@@ -175,6 +184,10 @@ static XsollaUnityMobile *sharedMyManager = nil;
 -(id)init {
     if ((self = [super init])) {
         [self reset];
+        NSPointerFunctionsOptions weakByIdentity = NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality;
+        self.openPayments = [NSHashTable hashTableWithOptions:weakByIdentity];
+        self.abortedPayments = [NSHashTable hashTableWithOptions:weakByIdentity];
+        self.abortedPaystationTokens = [NSMutableSet set];
     }
     return self;
 }
@@ -184,6 +197,8 @@ static XsollaUnityMobile *sharedMyManager = nil;
 
     SKPaymentQueue* queue = [SKPaymentQueue defaultQueue];
     [queue startWithSettings:settings]; 
+    // The queue keeps every observer added, also the same one twice, and would then report each transaction twice.
+    [queue removeTransactionObserver: self];
     [queue addTransactionObserver: self];
 
     self.isLoggedInToPaymentQueue = settings.customLoginToken != nil && [settings.customLoginToken length] > 0;
@@ -211,6 +226,49 @@ static XsollaUnityMobile *sharedMyManager = nil;
     self.settings = nil;
     self.paymentEventCallback = nil;
     self.paymentEventCallbackData = 0;
+}
+
+// Ends the session: each purchase and product request still waiting is answered once as Aborted, naming `cause`, and
+// their callbacks are dropped. A later result of an aborted purchase never reaches them: a failed one is finished and
+// logged, a paid one goes to the payment listener of the session alive by then, or arrives with its restore.
+- (void) endSessionBecause:(NSString*)cause {
+    NSMutableArray<XsollaJsonCallbackDelegate>* purchases = [NSMutableArray arrayWithArray:self.purchaseCallbacks.allValues];
+    [purchases addObjectsFromArray:self.purchaseDummyCallbacks.allValues];
+    NSArray<XsollaJsonCallbackDelegate>* products = self.productsCallbacks.allValues;
+    NSArray<void (^)(NSString*)>* pendingProducts = [self.pendingProductRequests copy];
+
+    for (SKPayment* payment in self.openPayments) {
+        [self.abortedPayments addObject:payment];
+    }
+    [self.abortedPaystationTokens addObjectsFromArray:self.purchaseDummyCallbacks.allKeys];
+
+    [self.openPayments removeAllObjects];
+    [self.purchaseCallbacks removeAllObjects];
+    [self.purchaseDummyCallbacks removeAllObjects];
+    [self.productsCallbacks removeAllObjects];
+    [self.pendingProductRequests removeAllObjects];
+
+    if (purchases.count == 0 && products.count == 0 && pendingProducts.count == 0) {
+        return;
+    }
+
+    XsollaUnityLog(SKLogLevelWarning, @"%@: answering %lu open purchases and %lu product requests as aborted", cause,
+                   (unsigned long)purchases.count, (unsigned long)(products.count + pendingProducts.count));
+
+    NSString* purchaseError = [self errorJsonWithMessage:[NSString stringWithFormat:@"Purchase aborted: %@", cause]
+                                                    code:kXsollaPurchaseErrorCodeAborted];
+    NSString* productsError = [self errorJsonWithMessage:[NSString stringWithFormat:@"Products request aborted: %@", cause]
+                                                    code:kXsollaPurchaseErrorCodeAborted];
+
+    for (XsollaJsonCallbackDelegate callback in purchases) {
+        callback(nil, purchaseError);
+    }
+    for (XsollaJsonCallbackDelegate callback in products) {
+        callback(nil, productsError);
+    }
+    for (void (^pendingRequest)(NSString*) in pendingProducts) {
+        pendingRequest(productsError);
+    }
 }
 
 - (NSString*) errorJsonWithMessage:(NSString*)message code:(NSString*)code {
@@ -435,10 +493,26 @@ NSString* productToJson(NSArray<SKXProduct *>* products) {
             callback = [self.purchaseDummyCallbacks objectForKey:t.paystationToken];
         }
         
+        // A purchase answered as aborted when its session ended.
+        BOOL ofEndedSession = callback == nil
+            && ([self.abortedPayments containsObject:t.payment]
+                || (t.isDummyTransaction && t.paystationToken && [self.abortedPaystationTokens containsObject:t.paystationToken]));
+
         if (callback == nil) {
             callback = self.defaultPurchaseCallback;
         }
-        
+
+        if (ofEndedSession && t.transactionState == SKPaymentTransactionStateFailed) {
+            XsollaUnityLog(SKLogLevelDebug, @"XsollaUnityMobile: dropping the failure of %@, already answered as aborted: %@",
+                           t.payment.productIdentifier, t.error);
+            [[SKPaymentQueue defaultQueue] finishTransaction:t];
+            [self.abortedPayments removeObject:t.payment];
+            if (t.paystationToken) {
+                [self.abortedPaystationTokens removeObject:t.paystationToken];
+            }
+            continue;
+        }
+
         switch (t.transactionState) {
             case SKPaymentTransactionStatePurchased:
             {
@@ -496,9 +570,12 @@ NSString* productToJson(NSArray<SKXProduct *>* products) {
         
         if (ended) {
             [self.purchaseCallbacks removeObjectForKey:[NSValue valueWithPointer:(const void*)t.payment]];
-            
+            [self.openPayments removeObject:t.payment];
+            [self.abortedPayments removeObject:t.payment];
+
             if (t.isDummyTransaction && t.paystationToken) {
                 [self.purchaseDummyCallbacks removeObjectForKey:t.paystationToken];
+                [self.abortedPaystationTokens removeObject:t.paystationToken];
             }
         }
     }
@@ -591,12 +668,12 @@ static void _SendPaystationCompletedEvent(XsollaUnityMobile* instance) {
         return;
     }
 
-    NSArray<void (^)(void)> *pending = [self.pendingProductRequests copy];
+    NSArray<void (^)(NSString*)> *pending = [self.pendingProductRequests copy];
     [self.pendingProductRequests removeAllObjects];
 
-    for (void (^startBlock)(void) in pending) {
+    for (void (^startBlock)(NSString*) in pending) {
         if (startBlock) {
-            startBlock();
+            startBlock(nil);
         }
     }
 }
@@ -1123,6 +1200,17 @@ NSSet* _JsonToProductRequestSet(const char* jsonCStr) {
 
 #pragma mark - Xsolla Unity Bridge
 
+// The settings the native SDK was last started with. Kept across Deinitialize, which doesn't stop the native SDK.
+static SKPaymentSettings* gXsollaStartedSettings = nil;
+
+// Whether two settings name the same Xsolla project and login.
+static BOOL XsollaSameProject(SKPaymentSettings* a, SKPaymentSettings* b) {
+    NSString* loginA = a.loginProjectId;
+    NSString* loginB = b.loginProjectId;
+    BOOL sameLogin = loginA == loginB || [loginA isEqualToString:loginB];
+    return a.projectId == b.projectId && sameLogin && a.oAuth2ClientId == b.oAuth2ClientId;
+}
+
 extern "C"
 {
     static void XsollaStartProductsRequest(NSString *productIdsJsonString, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
@@ -1152,14 +1240,8 @@ extern "C"
         SKLogLevel parsedLogLevel = XsollaParseLogLevelFromCString(settingsJson);
         gXsollaLogLevel = parsedLogLevel;
         XsollaUnityLog(SKLogLevelVerbose, @"_XsollaUnityBridgeInitialize %s", settingsJson);
-        
-        // set default purchase/restore callback, this one isn't reset
-        XsollaUnityMobile.shared.defaultPurchaseCallback = ^(NSString *jsonResult, NSString *error) {
-            callback(paymentListener, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
-        };
-        
-        [[XsollaUnityMobile shared] reset]; // reset before we parse settings and set some variables
-        
+
+        // Parsed before anything is reset, so invalid settings leave a running session as it is.
         SKPaymentSettings* settings = _JsonToPaymentSettingsWithLogLevel(settingsJson, parsedLogLevel);
         if (settings == nil) {
             callback(callbackData, NULL, "Invalid settings");
@@ -1170,6 +1252,27 @@ extern "C"
         if (additionalSettingsJson != NULL && strlen(additionalSettingsJson) > 0) {
             _ApplyRetryPoliciesToSettings(additionalSettingsJson, settings, parsedLogLevel);
         }
+
+        // The native SDK keeps the login, products and inventory state of the project it started with, so a session
+        // can't move to another project: settings naming another one are ignored and the started ones kept.
+        SKPaymentSettings* startedSettings = gXsollaStartedSettings;
+        if (startedSettings != nil && !XsollaSameProject(startedSettings, settings)) {
+            XsollaUnityLog(SKLogLevelError, @"_XsollaUnityBridgeInitialize: projectId, loginId and oauthClientId can't change once the store client was initialized (got %ld, %@, %ld; keeping %ld, %@, %ld), the new settings are ignored",
+                           (long)settings.projectId, settings.loginProjectId, (long)settings.oAuth2ClientId,
+                           (long)startedSettings.projectId, startedSettings.loginProjectId, (long)startedSettings.oAuth2ClientId);
+            settings = startedSettings;
+        }
+
+        // Answer whatever the previous session left open before its callbacks are replaced.
+        [[XsollaUnityMobile shared] endSessionBecause:@"the store client was initialized again"];
+
+        // set default purchase/restore callback, this one isn't reset
+        XsollaUnityMobile.shared.defaultPurchaseCallback = ^(NSString *jsonResult, NSString *error) {
+            callback(paymentListener, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
+        };
+
+        [[XsollaUnityMobile shared] reset];
+        gXsollaStartedSettings = settings;
 
         [[XsollaUnityMobile shared] initialize:settings withCallback:^(NSString *result, NSString *error) {
         
@@ -1219,7 +1322,11 @@ extern "C"
 
         if (XsollaUnityMobile.shared.requiresLoginForPersonalizedProducts && !XsollaUnityMobile.shared.isLoggedInToPaymentQueue) {
             XsollaUnityLog(SKLogLevelVerbose, @"Delaying products request until paymentQueueDidLogin");
-            void (^startRequest)(void) = ^{
+            void (^startRequest)(NSString*) = ^(NSString* abortError) {
+                if (abortError != nil) {
+                    callback(callbackData, NULL, [abortError UTF8String]);
+                    return;
+                }
                 XsollaStartProductsRequest(productIdsJsonString, callback, callbackData);
             };
             [XsollaUnityMobile.shared.pendingProductRequests addObject:[startRequest copy]];
@@ -1229,7 +1336,7 @@ extern "C"
         XsollaStartProductsRequest(productIdsJsonString, callback, callbackData);
     }
 
-    void _XsollaUnityBridgePurchase(const char* skuCStr, const char* developerPayloadCStr /* can be null */, const char* externalId, int paymentMethod, const char* paymentToken, bool allowTokenOnlyFinishedStatusWithoutOrderId, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
+    void _XsollaUnityBridgePurchase(const char* skuCStr, const char* developerPayloadCStr /* can be null */, const char* externalId, int paymentMethod, const char* paymentToken, bool allowTokenOnlyFinishedStatusWithoutOrderId, const char* externalTransactionToken /* can be null */, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
         XsollaUnityLog(SKLogLevelVerbose, @"_XsollaUnityBridgePurchase");
         
         if (paymentToken && *paymentToken) {
@@ -1254,6 +1361,12 @@ extern "C"
         NSString* sku = [NSString stringWithUTF8String:skuCStr];
         
         if (XsollaUnityMobile.shared.useWebShop) {
+            if (externalTransactionToken && *externalTransactionToken) {
+                // A Web Shop purchase leaves the app before an order exists, so there is nothing to attach the token to.
+                NSString* err = [[XsollaUnityMobile shared] errorJsonWithMessage:@"External transaction token can't be passed with a Web Shop purchase" code:kXsollaPurchaseErrorCodeInternal];
+                callback(callbackData, NULL, [err UTF8String]);
+                return;
+            }
             BOOL res = [[SKPaymentQueue defaultQueue] purchaseWithSKU:sku];
             NSString* err = [[XsollaUnityMobile shared] errorJsonWithMessage:res ? @"Opened Web Shop" : @"Failed to open Web Shop link" code:res ? kXsollaPurchaseErrorCodeCancelled : kXsollaPurchaseErrorCodeInternal];
             callback(callbackData, NULL, [err UTF8String]);
@@ -1281,11 +1394,16 @@ extern "C"
         if (paymentMethod >= 0) {
             payment.paymentMethodId = [NSNumber numberWithInt:paymentMethod];
         }
+
+        if (externalTransactionToken && *externalTransactionToken) {
+            payment.externalTransactionToken = [NSString stringWithUTF8String:externalTransactionToken];
+        }
         
         XsollaUnityMobile.shared.purchaseCallbacks[key] = ^(NSString *jsonResult, NSString *error) {
             callback(callbackData, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
         };
-        
+        [XsollaUnityMobile.shared.openPayments addObject:payment];
+
         [[SKPaymentQueue defaultQueue] addPayment:payment];
     }
 
@@ -1448,7 +1566,9 @@ extern "C"
 
     void _XsollaUnityBridgeDeinitialize(XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
         XsollaUnityLog(SKLogLevelVerbose, @"_XsollaUnityBridgeDeinitialize");
-        
+
+        // Before answering: the C# side drops every callback once Deinitialize succeeds.
+        [[XsollaUnityMobile shared] endSessionBecause:@"the store client was deinitialized"];
         [XsollaUnityMobile destroy];
         
         callback(callbackData, "{}", NULL);
