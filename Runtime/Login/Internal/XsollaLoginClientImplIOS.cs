@@ -112,14 +112,14 @@ namespace Xsolla.SDK.Login
         
         [DllImport("__Internal")]
         private static extern void _XsollaUnityBridgeGetWebViewDismissUrl(string configJson, XsollaClientBridgeHelpersIOS.XsollaUnityBridgeJsonCallbackDelegate callback, Int64 callbackData);
-        
+
         public void GetWebViewDismissUrl(
             XsollaClientConfiguration configuration, WebViewDismissUrlFunc onSuccess, ErrorFunc onError
         ){
             XsollaLogger.Debug(Tag, $"GetWebViewDismissUrl: {configuration}");
-            
+
             RunOnStartThread.Create();
-            
+
             _XsollaUnityBridgeGetWebViewDismissUrl(
                 configJson: XsollaClientHelpers.ConfigurationToJson(configuration),
                 callback: XsollaClientBridgeHelpersIOS.OnXsollaUnityBridgeJsonCallback,

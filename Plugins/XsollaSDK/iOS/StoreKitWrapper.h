@@ -10,6 +10,12 @@
 #define StoreKitWrapper_h
 
 #import <XsollaMobileSDK/XsollaMobileSDK-Swift.h>
+// The public Swift package (the default) keeps sign-in (XMLoginManager) in XsollaMobileSDK. The local framework set
+// some add-on packages bring moves it to XsollaLoginSDK; bridges that only import this header reach it either way,
+// e.g. the Web Shop's openWebViewWithUrl:settings:completion: category.
+#if __has_include(<XsollaLoginSDK/XsollaLoginSDK-Swift.h>)
+#import <XsollaLoginSDK/XsollaLoginSDK-Swift.h>
+#endif
 
 typedef SKXMutablePayment SKMutablePayment;
 typedef SKXPayment SKPayment;

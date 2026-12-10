@@ -7,6 +7,7 @@ namespace Xsolla.SDK.Utils
 {
     internal sealed class RunOnStartThread : MonoBehaviour {
         private readonly Thread startThread = Thread.CurrentThread;
+        private readonly object actionsLock = new object();
         private List<Action> actions = new List<Action>();
 
         private static RunOnStartThread _instance;
@@ -30,6 +31,11 @@ namespace Xsolla.SDK.Utils
             var inst = Instance();
             inst.RunAction(action);
         }
+
+        /// <summary>Queues <paramref name="action"/> for the next Update, also when called on the start thread.</summary>
+        public static void Post(Action action) {
+            Instance().EnqueueAction(action);
+        }
         
         private void Awake() {
             DontDestroyOnLoad(gameObject);
@@ -38,7 +44,7 @@ namespace Xsolla.SDK.Utils
         private void Update() {
             List<Action> actionsToRun = null;
             
-            lock (actions) {
+            lock (actionsLock) {
                 if (actions.Count > 0) {
                     actionsToRun = actions;
                     actions = new List<Action>();
@@ -63,9 +69,17 @@ namespace Xsolla.SDK.Utils
                 action();
             }
             else {
-                lock (actions) {
-                    actions.Add(action);
-                }
+                EnqueueAction(action);
+            }
+        }
+
+        /// <summary>
+        /// Adds <paramref name="action"/> to the queue. Locks an object of its own, as Update swaps the list: a lock on
+        /// the list could add to one Update has already taken.
+        /// </summary>
+        private void EnqueueAction(Action action) {
+            lock (actionsLock) {
+                actions.Add(action);
             }
         }
     }

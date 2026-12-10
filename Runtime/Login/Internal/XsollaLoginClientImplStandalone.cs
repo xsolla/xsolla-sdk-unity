@@ -5,6 +5,7 @@ using UnityEngine;
 using Xsolla.Auth;
 using Xsolla.Core;
 using Xsolla.SDK.Common;
+using Xsolla.SDK.Utils;
 
 namespace Xsolla.SDK.Login
 {

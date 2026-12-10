@@ -400,6 +400,16 @@ namespace Xsolla.SDK
         private const string DefaultTemplatesDir = "Assets/Plugins/Android";
 
         private static readonly string[] PropertyFilenames = { "gradle.properties", "local.properties" };
+
+        /// <summary>
+        /// An Xsolla package: an Assets folder named Xsolla.SDK or Xsolla.SDK.*, wherever it was imported, or a
+        /// UPM package named com.xsolla.*.
+        /// </summary>
+        private static readonly Regex XsollaPackagePathRegex =
+            new(@"^(Assets/(.+/)?Xsolla\.SDK(\.[^/]+)?|Packages/com\.xsolla\.[^/]+)/", RegexOptions.IgnoreCase);
+
+        private static readonly Regex MavenRangeRegex =
+            new(@"([\[(])\s*([^,\[\]()]*?)\s*(?:(,)\s*([^,\[\]()]*?)\s*)?([\])])");
         private static Dictionary<string, CatalogEntry> _versionCatalog;
 
         public sealed class ValidationResult
@@ -447,10 +457,10 @@ namespace Xsolla.SDK
 
             Dictionary<string, string> required;
             try {
-                var depsPath = FindDependenciesAssetPath();
-                required = LoadRequiredDependencies(depsPath);
+                var depsPaths = FindDependenciesAssetPaths();
+                required = LoadRequiredDependencies(depsPaths, result.Errors);
                 if (verboseLogs)
-                    Debug.Log($"[{nameof(AndroidDependencyValidator)}] Using {DependenciesFileName}: {depsPath} ({required.Count} entries)");
+                    Debug.Log($"[{nameof(AndroidDependencyValidator)}] Using {DependenciesFileName}: {string.Join(", ", depsPaths)} ({required.Count} entries)");
             } catch (Exception ex) {
                 LogError(result, ex.Message);
                 return result;
@@ -509,8 +519,15 @@ namespace Xsolla.SDK
             }
         }
 
-        private static string FindDependenciesAssetPath()
+        /// <summary>
+        /// Every package's android-dependencies.txt: the SDK's own, found next to this script, and those of
+        /// the other Xsolla packages. Files outside Xsolla packages belong to other plugins and are
+        /// not this validator's to enforce.
+        /// </summary>
+        private static List<string> FindDependenciesAssetPaths()
         {
+            var paths = new List<string>();
+
             foreach (var guid in AssetDatabase.FindAssets($"t:MonoScript {nameof(AndroidDependencyValidator)}")) {
                 var scriptPath = AssetDatabase.GUIDToAssetPath(guid);
                 if (!scriptPath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ||
@@ -521,23 +538,52 @@ namespace Xsolla.SDK
                 if (string.IsNullOrEmpty(editorDir)) continue;
 
                 var candidate = $"{editorDir}/{DependenciesFileName}";
-                if (AssetDatabase.LoadAssetAtPath<TextAsset>(candidate)) return candidate;
+                if (AssetDatabase.LoadAssetAtPath<TextAsset>(candidate)) paths.Add(candidate);
 
                 var parent = Path.GetDirectoryName(editorDir)?.Replace('\\', '/');
                 if (string.IsNullOrEmpty(parent)) continue;
 
                 candidate = $"{parent}/Editor/{DependenciesFileName}";
-                if (AssetDatabase.LoadAssetAtPath<TextAsset>(candidate)) return candidate;
+                if (AssetDatabase.LoadAssetAtPath<TextAsset>(candidate)) paths.Add(candidate);
             }
 
-            var hit = AssetDatabase.FindAssets("android-dependencies t:TextAsset")
+            paths.AddRange(AssetDatabase.FindAssets("android-dependencies t:TextAsset")
                 .Select(AssetDatabase.GUIDToAssetPath)
-                .FirstOrDefault(p => p.EndsWith("/" + DependenciesFileName, StringComparison.OrdinalIgnoreCase));
+                .Where(p => p.EndsWith("/" + DependenciesFileName, StringComparison.OrdinalIgnoreCase))
+                .Where(p => XsollaPackagePathRegex.IsMatch(p)));
 
-            return hit ?? throw new Exception($"Cannot find {DependenciesFileName}. Ensure it resides in your plugin's Editor folder.");
+            var distinct = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            return distinct.Count > 0
+                ? distinct
+                : throw new Exception($"Cannot find {DependenciesFileName}. Ensure it resides in your plugin's Editor folder.");
         }
 
-        private static Dictionary<string, string> LoadRequiredDependencies(string path)
+        /// <summary>
+        /// Merges the packages' files. A coord several packages declare keeps the version EDM4U resolves it
+        /// to: a concrete version over a Maven range, else the highest. A concrete version outside a range
+        /// another package declares for the same coord is an error.
+        /// </summary>
+        private static Dictionary<string, string> LoadRequiredDependencies(List<string> paths, List<string> errors)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var ranges = new List<(string key, string range, string path)>();
+            foreach (var path in paths) {
+                foreach (var (key, version) in LoadDependenciesFile(path)) {
+                    if (IsMavenRange(version)) ranges.Add((key, version, path));
+                    if (!result.TryGetValue(key, out var current) || IsPreferredVersion(version, current))
+                        result[key] = version;
+                }
+            }
+
+            foreach (var (key, range, path) in ranges) {
+                var version = result[key];
+                if (!IsMavenRange(version) && !MavenRangeContains(range, version))
+                    errors.Add($"[Out of range] {key}:{version} is outside {range} required by {path}");
+            }
+            return result;
+        }
+
+        private static Dictionary<string, string> LoadDependenciesFile(string path)
         {
             var asset = AssetDatabase.LoadAssetAtPath<TextAsset>(path)
                 ?? throw new Exception($"Cannot load {DependenciesFileName} at '{path}'.");
@@ -551,21 +597,94 @@ namespace Xsolla.SDK
 
                 var parts = line.Split(':');
                 if (parts.Length != 3)
-                    throw new Exception($"{DependenciesFileName}:{i + 1} must be 'group:artifact:version' (got '{line}').");
+                    throw new Exception($"{path}:{i + 1} must be 'group:artifact:version' (got '{line}').");
 
                 var group = parts[0].Trim();
                 var artifact = parts[1].Trim();
                 var version = parts[2].Trim();
 
                 if (group.Length == 0 || artifact.Length == 0 || version.Length == 0)
-                    throw new Exception($"{DependenciesFileName}:{i + 1} contains empty fields.");
+                    throw new Exception($"{path}:{i + 1} contains empty fields.");
 
                 var key = $"{group}:{artifact}";
                 if (!result.TryAdd(key, version))
-                    throw new Exception($"{DependenciesFileName}:{i + 1} duplicate '{key}'.");
+                    throw new Exception($"{path}:{i + 1} duplicate '{key}'.");
             }
 
             return result;
+        }
+
+        private static bool IsMavenRange(string version) => version.StartsWith("[") || version.StartsWith("(");
+
+        private static bool IsPreferredVersion(string candidate, string current)
+        {
+            var candidateIsRange = IsMavenRange(candidate);
+            var currentIsRange = IsMavenRange(current);
+            if (candidateIsRange != currentIsRange) return currentIsRange;
+            return CompareVersions(candidate, current) > 0;
+        }
+
+        /// <summary>
+        /// Orders dotted versions as Maven does for the common cases, matching sync-native.py: trailing zeros of
+        /// the numeric part don't count (3.1 == 3.1.0), and a qualifier such as -SNAPSHOT or -rc1 ranks a version
+        /// below its release.
+        /// </summary>
+        private static int CompareVersions(string left, string right)
+        {
+            var l = left.Split(new[] { '.', '-' }, StringSplitOptions.RemoveEmptyEntries);
+            var r = right.Split(new[] { '.', '-' }, StringSplitOptions.RemoveEmptyEntries);
+            var lNumeric = CountNumericPrefix(l);
+            var rNumeric = CountNumericPrefix(r);
+
+            for (var i = 0; i < Math.Max(lNumeric, rNumeric); i++) {
+                var cmp = (i < lNumeric ? int.Parse(l[i]) : 0).CompareTo(i < rNumeric ? int.Parse(r[i]) : 0);
+                if (cmp != 0) return cmp;
+            }
+
+            var lQualifiers = l.Length - lNumeric;
+            var rQualifiers = r.Length - rNumeric;
+            if (lQualifiers == 0 || rQualifiers == 0) return rQualifiers.CompareTo(lQualifiers);
+
+            for (var i = 0; i < Math.Min(lQualifiers, rQualifiers); i++) {
+                var ls = l[lNumeric + i];
+                var rs = r[rNumeric + i];
+                var cmp = int.TryParse(ls, out var ln) && int.TryParse(rs, out var rn)
+                    ? ln.CompareTo(rn)
+                    : string.Compare(ls, rs, StringComparison.OrdinalIgnoreCase);
+                if (cmp != 0) return cmp;
+            }
+            return lQualifiers.CompareTo(rQualifiers);
+        }
+
+        private static int CountNumericPrefix(string[] segments)
+        {
+            var count = 0;
+            while (count < segments.Length && segments[count].All(char.IsDigit) && int.TryParse(segments[count], out _))
+                count++;
+            return count;
+        }
+
+        /// <summary>
+        /// Whether a version falls inside a Maven range such as [3.1.7,4.0.0) or (,1.0],[1.2,).
+        /// </summary>
+        private static bool MavenRangeContains(string range, string version)
+        {
+            foreach (Match match in MavenRangeRegex.Matches(range)) {
+                var low = match.Groups[2].Value;
+                var high = match.Groups[4].Value;
+                bool contained;
+                if (!match.Groups[3].Success) {
+                    contained = CompareVersions(version, low) == 0;
+                } else {
+                    var aboveLow = low.Length == 0 ||
+                                   (match.Groups[1].Value == "[" ? CompareVersions(version, low) >= 0 : CompareVersions(version, low) > 0);
+                    var belowHigh = high.Length == 0 ||
+                                    (match.Groups[5].Value == "]" ? CompareVersions(version, high) <= 0 : CompareVersions(version, high) < 0);
+                    contained = aboveLow && belowHigh;
+                }
+                if (contained) return true;
+            }
+            return false;
         }
 
         private static List<DependencyOccurrence> ParseGradleModule(string path, string moduleName)

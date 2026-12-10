@@ -1,3 +1,13 @@
+## [3.1.27] - 2026-12-10
+
+### Changed
+
+- Android: updated SDK to `3.1.9` (Custom Tabs open in the default browser when supported, the SDK no longer marks the app portrait-only on Google Play, and a purchase's custom parameters no longer carry `"null"`)
+
+### Fixed
+
+- iOS: closing the app while Pay Station is open no longer crashes it
+
 ## [3.1.26] - 2026-12-01
 
 ### Changed

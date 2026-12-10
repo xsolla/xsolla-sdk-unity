@@ -11,5 +11,6 @@
         
         string OpenXsollaLoginWidgetPopup_(string projectId, string locale);
         string OpenXsollaLoginWidgetPopupWithConfirmation_(string projectId, string locale, string popupMessageText, string continueButtonText, string cancelButtonText);
+
     }
 }

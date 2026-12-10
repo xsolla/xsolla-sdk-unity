@@ -10,5 +10,6 @@ namespace Xsolla.SDK.Login
         
         void ClearToken(XsollaClientConfiguration configuration, ClearTokenResultFunc onSuccess, ErrorFunc onError);
         void RefreshToken(XsollaClientConfiguration configuration, XsollaLoginToken token, LoginResultFunc onSuccess, ErrorFunc onError);
+
     }
 }

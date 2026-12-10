@@ -25,6 +25,7 @@ import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
@@ -275,14 +276,48 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
             @NonNull
             public final Date accessTokenExpiryTime;
 
+            /**
+             * The OIDC ID token, present only for a sign-in granted the {@code openid} scope.
+             */
+            @Nullable
+            public final String idToken;
+
             public Success(
                 @NonNull final AuthToken accessToken,
                 @Nullable final AuthRefreshToken refreshToken,
                 @NonNull final ExpiryTime accessTokenExpiryTime
             ) {
-                this.accessToken = accessToken.getValue().toString();
-                this.refreshToken = refreshToken != null ? refreshToken.getValue().toString() : null;
-                this.accessTokenExpiryTime = accessTokenExpiryTime.toDate();
+                this(
+                    accessToken.getValue().toString(),
+                    refreshToken != null ? refreshToken.getValue().toString() : null,
+                    accessTokenExpiryTime.toDate(),
+                    null
+                );
+            }
+
+            private Success(
+                @NonNull final String accessToken,
+                @Nullable final String refreshToken,
+                @NonNull final Date accessTokenExpiryTime,
+                @Nullable final String idToken
+            ) {
+                this.accessToken = accessToken;
+                this.refreshToken = refreshToken;
+                this.accessTokenExpiryTime = accessTokenExpiryTime;
+                this.idToken = idToken;
+            }
+
+            /**
+             * This result with the given OIDC ID token, or none.
+             */
+            @NonNull
+            public Success withIdToken(@Nullable final TokenValue idToken) {
+                return new Success(
+                    accessToken,
+                    refreshToken,
+                    accessTokenExpiryTime,
+                    idToken != null ? idToken.toString() : null
+                );
             }
 
             @NonNull
@@ -298,6 +333,9 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
                     );
                 } else {
                     json.put("expirationDate", accessTokenExpiryTime.getTime() / 1000);
+                }
+                if (!TextUtils.isEmpty(idToken)) {
+                    json.put("idToken", idToken);
                 }
                 return json;
             }
@@ -504,7 +542,7 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
         this.activity = activity;
     }
 
-    private static void logDebug(String msg) {
+    static void logDebug(String msg) {
         if (logsDebugEnabled)
             Log.d(TAG, msg);
     }
@@ -533,7 +571,7 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
      * The JSON with the value of each key naming a token, a secret or a receipt passed through {@link #mask}.
      */
     @Nullable
-    private static String maskJson(@Nullable final String json) {
+    static String maskJson(@Nullable final String json) {
         if (!secretsObfuscated || json == null) {
             return json;
         } else {
@@ -2016,7 +2054,8 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
         );
     }
 
-    private static final class JsonHelper {
+    /** Package-private for the add-on packages' bridges in this Java package. */
+    static final class JsonHelper {
         public enum PaymentEventType {
             Opened,
             Loaded,

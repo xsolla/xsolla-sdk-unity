@@ -11,8 +11,11 @@ namespace Xsolla.Core.Editor
 {
     internal class WebglPostprocessor : IPostprocessBuildWithReport
     {
-        const string SOURCE_PROXY_PAGE_FILENAME = "widget-proxy-page.html";
-        const string DEST_PROXY_PAGE_FILENAME = "xl-widget.html";
+        // Resource filename -> filename to emit at the build root.
+        static readonly (string source, string dest)[] PagesToCopy =
+        {
+            ("widget-proxy-page.html", "xl-widget.html"),
+        };
 
         public int callbackOrder => 1000;
 
@@ -23,13 +26,19 @@ namespace Xsolla.Core.Editor
 
             XDebug.Log("SDK is now processing build", true);
 
-            var sourcePath = GetSourceFilePath();
+            var resourcesDir = GetResourcesDir();
+
+            foreach (var (source, dest) in PagesToCopy)
+                CopyPage(Path.Combine(resourcesDir, source), Path.Combine(report.summary.outputPath, dest));
+        }
+
+        private static void CopyPage(string sourcePath, string destPath)
+        {
             XDebug.Log($"Source path: {sourcePath}");
 
             if (!File.Exists(sourcePath))
-                throw new FileNotFoundException($"'{SOURCE_PROXY_PAGE_FILENAME}' not found at: " + sourcePath);
+                throw new FileNotFoundException($"'{Path.GetFileName(sourcePath)}' not found at: " + sourcePath);
 
-            var destPath = Path.Combine(report.summary.outputPath, DEST_PROXY_PAGE_FILENAME);
             XDebug.Log("Destination path: " + destPath);
 
             if (File.Exists(destPath))
@@ -38,7 +47,7 @@ namespace Xsolla.Core.Editor
             File.Copy(sourcePath, destPath);
         }
 
-        private static string GetSourceFilePath()
+        private static string GetResourcesDir()
         {
             var assemblyName = typeof(WebglPostprocessor).Assembly.GetName().Name;
             var assembly = CompilationPipeline
@@ -58,7 +67,7 @@ namespace Xsolla.Core.Editor
             if (string.IsNullOrEmpty(dir))
                 throw new DirectoryNotFoundException("Could not resolve script directory.");
 
-            return Path.Combine(Path.Combine(dir, "Resources"), "widget-proxy-page.html");
+            return Path.Combine(dir, "Resources");
         }
     }
 }

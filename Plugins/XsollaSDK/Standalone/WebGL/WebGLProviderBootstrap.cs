@@ -45,9 +45,10 @@ namespace Xsolla.Core.WebGL
 
             [DllImport("__Internal")]
             private static extern string OpenXsollaLoginWidgetPopupWithConfirmation(string projectId, string locale, string popupMessageText, string continueButtonText, string cancelButtonText);
-            public string OpenXsollaLoginWidgetPopupWithConfirmation_(string projectId, string locale, string popupMessageText, string continueButtonText, string cancelButtonText) 
+            public string OpenXsollaLoginWidgetPopupWithConfirmation_(string projectId, string locale, string popupMessageText, string continueButtonText, string cancelButtonText)
                 => OpenXsollaLoginWidgetPopupWithConfirmation(projectId, locale, popupMessageText, continueButtonText, cancelButtonText);
         }
     }
 }
+
 #endif

@@ -1,4 +1,5 @@
-﻿using Xsolla.SDK.Common;
+﻿using System;
+using Xsolla.SDK.Common;
 
 namespace Xsolla.SDK.Login
 {
@@ -35,7 +36,5 @@ namespace Xsolla.SDK.Login
             XsollaLogger.Debug(Tag, "RefreshToken");
             onSuccess?.Invoke(token);
         }
-        
-        
     }
 }

@@ -159,5 +159,5 @@ mergeInto(LibraryManager.library, {
         popup.appendChild(continueButton);
         overlay.appendChild(popup);
         document.body.appendChild(overlay);
-    },
+    }
 });

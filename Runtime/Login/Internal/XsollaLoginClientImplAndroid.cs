@@ -1,4 +1,5 @@
 ﻿#if UNITY_ANDROID || UNITY_EDITOR
+using System;
 using Xsolla.SDK.Common;
 using Xsolla.SDK.Utils;
 
@@ -42,29 +43,8 @@ namespace Xsolla.SDK.Login
             );
         }
 
-        public void ClearToken(
-            XsollaClientConfiguration configuration, ClearTokenResultFunc onSuccess, ErrorFunc onError
-        )
-        {
-            XsollaLogger.Debug(Tag, $"{nameof(ClearToken)}: {configuration}");
-
-            RunOnStartThread.Create();
-
-            XsollaClientBridgeHelpersAndroid.JavaCall(
-                method: "ClearToken",
-                onError: error => onError?.Invoke(error),
-                args: () => new object[] {
-                    XsollaClientHelpers.ConfigurationToJson(configuration),
-                    XsollaClientBridgeHelpersAndroid.CreateCallback( "ClearToken",
-                        onSuccess: result => {
-                            XsollaLogger.Debug(Tag, $"Cleared token (result={LogObfuscation.ObfuscateJsonIfEnabled(result)})");
-                            onSuccess?.Invoke();
-                        },
-                        onError: error => onError?.Invoke(error)
-                    )
-                }
-            );
-        }
+        public void ClearToken(XsollaClientConfiguration configuration, ClearTokenResultFunc onSuccess, ErrorFunc onError) =>
+            ClearImpl(configuration, javaMethodName: "ClearToken", logTag: nameof(ClearToken), onSuccess, onError);
 
         public void RefreshToken(
             XsollaClientConfiguration configuration, XsollaLoginToken token, LoginResultFunc onSuccess, ErrorFunc onError
@@ -95,7 +75,7 @@ namespace Xsolla.SDK.Login
             LoginResultFunc onSuccess, ErrorFunc onError
         )
         {
-            XsollaLogger.Debug(Tag, logTag);
+            XsollaLogger.Debug(Tag, $"{logTag}: {configuration}");
 
             RunOnStartThread.Create();
 
@@ -108,7 +88,23 @@ namespace Xsolla.SDK.Login
             );
         }
 
-        
+        private static void ClearImpl(
+            XsollaClientConfiguration configuration, string javaMethodName, string logTag,
+            ClearTokenResultFunc onSuccess, ErrorFunc onError
+        )
+        {
+            XsollaLogger.Debug(Tag, $"{logTag}: {configuration}");
+
+            RunOnStartThread.Create();
+
+            XsollaClientBridgeHelpersAndroid.JavaCall(
+                method: javaMethodName,
+                json: () => XsollaClientHelpers.ConfigurationToJson(configuration),
+                logTag: logTag,
+                onSuccess: _ => onSuccess?.Invoke(),
+                onError: error => onError?.Invoke(error)
+            );
+        }
     }
 }
 #endif

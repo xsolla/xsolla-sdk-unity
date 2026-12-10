@@ -15,6 +15,30 @@
 typedef void (^XsollaJsonCallbackDelegate)(NSString *jsonResult, NSString *error);
 typedef void (*XsollaUnityBridgeJsonCallbackDelegate)(int64_t callbackData, const char *jsonResult, const char *error);
 
+// Set by Unity's UnityAppController once the engine core is up (before the first scene loads), and cleared in
+// applicationWillTerminate: before the IL2CPP runtime is shut down. A plain global in the trampoline of every Unity
+// version we support (2022.3 has no engineLoadState property yet), linked into the same UnityFramework image.
+extern bool _unityEngineInitialized;
+
+// Whether C# can still be called. On termination Unity shuts the runtime down, then removes the root view controller.
+// That dismisses an open Pay Station, and the events and purchase answers it produces would otherwise call into a
+// runtime that no longer exists.
+static BOOL XsollaUnityRuntimeAvailable(void) {
+    return _unityEngineInitialized;
+}
+
+// Every call into C# goes through here, so nothing reaches the runtime once Unity has shut it down.
+static void XsollaCallUnity(XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData, const char *jsonResult, const char *error) {
+    if (callback == NULL) {
+        return;
+    }
+    if (!XsollaUnityRuntimeAvailable()) {
+        NSLog(@"[XsollaSDK] Unity has shut down, a callback to C# is dropped");
+        return;
+    }
+    callback(callbackData, jsonResult, error);
+}
+
 // Error code string constants to keep parity with C# enum names
 static NSString* const kXsollaPurchaseErrorCodeUnknown = @"Unknown";
 static NSString* const kXsollaPurchaseErrorCodeCancelled = @"Cancelled";
@@ -55,7 +79,7 @@ static void XsollaForwardLogToUnity(SKLogLevel level, NSString *message) {
     NSString *line = [message copy];
     dispatch_async(dispatch_get_main_queue(), ^{
         XsollaUnityBridgeLogCallbackDelegate callback = gXsollaLogCallback;
-        if (callback != NULL) {
+        if (callback != NULL && XsollaUnityRuntimeAvailable()) {
             callback([levelName UTF8String], [line UTF8String]);
         }
     });
@@ -80,7 +104,7 @@ static void XsollaUnityLogv(SKLogLevel currentLevel, SKLogLevel level, NSString 
     XsollaForwardLogToUnity(level, message);
 }
 
-static void XsollaUnityLogWithOverride(SKLogLevel currentLevel, SKLogLevel level, NSString *format, ...) {
+void XsollaUnityLogWithOverride(SKLogLevel currentLevel, SKLogLevel level, NSString *format, ...) {
     va_list args;
     va_start(args, format);
     XsollaUnityLogv(currentLevel, level, format, args);
@@ -94,7 +118,7 @@ static void XsollaUnityLog(SKLogLevel level, NSString *format, ...) {
     va_end(args);
 }
 
-static NSDictionary* XsollaJsonDictionaryFromCString(const char* jsonCStr) {
+NSDictionary* XsollaJsonDictionaryFromCString(const char* jsonCStr) {
     if (!jsonCStr) {
         return nil;
     }
@@ -131,7 +155,7 @@ static SKLogLevel XsollaParseLogLevelFromDictionary(NSDictionary* json) {
     return level;
 }
 
-static SKLogLevel XsollaParseLogLevelFromCString(const char* jsonCStr) {
+SKLogLevel XsollaParseLogLevelFromCString(const char* jsonCStr) {
     NSDictionary* json = XsollaJsonDictionaryFromCString(jsonCStr);
     return XsollaParseLogLevelFromDictionary(json);
 }
@@ -644,7 +668,7 @@ static void _SendPaystationCompletedEvent(XsollaUnityMobile* instance) {
         }
         
         NSString* eventJson = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
-        (*instance.paymentEventCallback)(instance.paymentEventCallbackData, [eventJson UTF8String], NULL);
+        XsollaCallUnity(instance.paymentEventCallback, instance.paymentEventCallbackData, [eventJson UTF8String], NULL);
     }
 }
 
@@ -655,7 +679,7 @@ static void _SendPaystationCompletedEvent(XsollaUnityMobile* instance) {
     if (self.paymentEventCallback != NULL) {
         NSString* eventJson = _PaymentEventToJson(event);
         if (eventJson != nil) {
-            (*self.paymentEventCallback)(self.paymentEventCallbackData, [eventJson UTF8String], NULL);
+            XsollaCallUnity(self.paymentEventCallback, self.paymentEventCallbackData, [eventJson UTF8String], NULL);
         }
     }
 }
@@ -887,7 +911,7 @@ static void _ApplyRetryPoliciesToSettings(const char* additionalSettingsJson, SK
     settings.retryPolicies = policies;
 }
 
-static SKPaymentSettings* _JsonToPaymentSettingsWithLogLevel(const char* jsonCStr, SKLogLevel currentLogLevel) {
+SKPaymentSettings* _JsonToPaymentSettingsWithLogLevel(const char* jsonCStr, SKLogLevel currentLogLevel) {
     XsollaUnityLogWithOverride(currentLogLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeJsonToConfig");
     
     NSString *jsonString = [NSString stringWithUTF8String:jsonCStr];
@@ -941,7 +965,7 @@ static SKPaymentSettings* _JsonToPaymentSettingsWithLogLevel(const char* jsonCSt
     if (jsonSettings[@"oauthClientId"]) {
         settings.oAuth2ClientId = [jsonSettings[@"oauthClientId"] integerValue];
     }
-    
+
     if (uiSettings[@"customTheme"] != nil && [uiSettings[@"customTheme"] length] > 0) {
         settings.paystationUIThemeCustomId = uiSettings[@"customTheme"];
     }
@@ -1151,6 +1175,7 @@ static SKPaymentSettings* _JsonToPaymentSettingsWithLogLevel(const char* jsonCSt
                                        @"loginId",
                                        @"oauthClientId",
                                        @"localPurchasesRestore",
+                                       @"localPurchasesRestoreInterval",
                                        @"webViewType",
                                        @"webViewOrientationLock",
                                        @"webShopUrl",
@@ -1190,6 +1215,7 @@ SKPaymentSettings* _JsonToPaymentSettings(const char* jsonCStr) {
     return _JsonToPaymentSettingsWithLogLevel(jsonCStr, gXsollaLogLevel);
 }
 
+
 NSSet* _JsonToProductRequestSet(const char* jsonCStr) {
     NSString *jsonString = [NSString stringWithUTF8String:jsonCStr];
     NSData *data = [jsonString dataUsingEncoding:NSUTF8StringEncoding];
@@ -1217,7 +1243,7 @@ extern "C"
         NSSet* products = _JsonToProductRequestSet(productIdsJsonString ? [productIdsJsonString UTF8String] : NULL);
         if (products == nil) {
             XsollaUnityLog(SKLogLevelError, @"_XsollaUnityBridgeProductsRequest failed");
-            callback(callbackData, NULL, "Invalid products");
+            XsollaCallUnity(callback, callbackData, NULL, "Invalid products");
             return;
         }
 
@@ -1230,7 +1256,7 @@ extern "C"
 
             XsollaUnityLog(SKLogLevelVerbose, @"_XsollaUnityBridgeProductsRequest callback %@, %@", jsonResult, error);
 
-            callback(callbackData, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
+            XsollaCallUnity(callback, callbackData, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
         };
 
         [request start];
@@ -1244,7 +1270,7 @@ extern "C"
         // Parsed before anything is reset, so invalid settings leave a running session as it is.
         SKPaymentSettings* settings = _JsonToPaymentSettingsWithLogLevel(settingsJson, parsedLogLevel);
         if (settings == nil) {
-            callback(callbackData, NULL, "Invalid settings");
+            XsollaCallUnity(callback, callbackData, NULL, "Invalid settings");
             return;
         }
 
@@ -1268,7 +1294,7 @@ extern "C"
 
         // set default purchase/restore callback, this one isn't reset
         XsollaUnityMobile.shared.defaultPurchaseCallback = ^(NSString *jsonResult, NSString *error) {
-            callback(paymentListener, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
+            XsollaCallUnity(callback, paymentListener, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
         };
 
         [[XsollaUnityMobile shared] reset];
@@ -1278,7 +1304,7 @@ extern "C"
         
             XsollaUnityLog(SKLogLevelVerbose, @"_XsollaUnityBridgeInitialize callback %@, %@", result, error);
         
-            callback(callbackData, result ? [result UTF8String] : NULL, error ? [error UTF8String] : NULL);
+            XsollaCallUnity(callback, callbackData, result ? [result UTF8String] : NULL, error ? [error UTF8String] : NULL);
         }];
         
         // initialize calls reset, so set stuff after
@@ -1300,7 +1326,7 @@ extern "C"
         if (settings != nil && !settings.useSimpleMode && settings.useLocalPurchaseRestoration &&
             [SKPaymentQueue defaultQueue].currentLoginToken == nil) {
             XsollaUnityLog(SKLogLevelDebug, @"_XsollaUnityBridgeRestore: not logged in yet, purchases are restored once login completes");
-            callback(callbackData, "{ \"purchases\": [] }", NULL);
+            XsollaCallUnity(callback, callbackData, "{ \"purchases\": [] }", NULL);
             return;
         }
 
@@ -1308,9 +1334,9 @@ extern "C"
             if (restoreError != nil) {
                 NSString* errorJson = [[XsollaUnityMobile shared] errorJsonWithMessage:restoreError.localizedDescription
                                                                                  code:kXsollaPurchaseErrorCodeInternal];
-                callback(callbackData, NULL, [errorJson UTF8String]);
+                XsollaCallUnity(callback, callbackData, NULL, [errorJson UTF8String]);
             } else {
-                callback(callbackData, "{ \"purchases\": [] }", NULL);
+                XsollaCallUnity(callback, callbackData, "{ \"purchases\": [] }", NULL);
             }
         }];
     }
@@ -1324,7 +1350,7 @@ extern "C"
             XsollaUnityLog(SKLogLevelVerbose, @"Delaying products request until paymentQueueDidLogin");
             void (^startRequest)(NSString*) = ^(NSString* abortError) {
                 if (abortError != nil) {
-                    callback(callbackData, NULL, [abortError UTF8String]);
+                    XsollaCallUnity(callback, callbackData, NULL, [abortError UTF8String]);
                     return;
                 }
                 XsollaStartProductsRequest(productIdsJsonString, callback, callbackData);
@@ -1343,7 +1369,7 @@ extern "C"
             NSString* token = [NSString stringWithUTF8String:paymentToken];
             
             XsollaUnityMobile.shared.purchaseDummyCallbacks[token] = ^(NSString *jsonResult, NSString *error) {
-                callback(callbackData, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
+                XsollaCallUnity(callback, callbackData, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
             };
             
             XMTokenPayment* tokenPayment = [[XMTokenPayment alloc] initWithPaystationToken:token];
@@ -1364,19 +1390,19 @@ extern "C"
             if (externalTransactionToken && *externalTransactionToken) {
                 // A Web Shop purchase leaves the app before an order exists, so there is nothing to attach the token to.
                 NSString* err = [[XsollaUnityMobile shared] errorJsonWithMessage:@"External transaction token can't be passed with a Web Shop purchase" code:kXsollaPurchaseErrorCodeInternal];
-                callback(callbackData, NULL, [err UTF8String]);
+                XsollaCallUnity(callback, callbackData, NULL, [err UTF8String]);
                 return;
             }
             BOOL res = [[SKPaymentQueue defaultQueue] purchaseWithSKU:sku];
             NSString* err = [[XsollaUnityMobile shared] errorJsonWithMessage:res ? @"Opened Web Shop" : @"Failed to open Web Shop link" code:res ? kXsollaPurchaseErrorCodeCancelled : kXsollaPurchaseErrorCodeInternal];
-            callback(callbackData, NULL, [err UTF8String]);
+            XsollaCallUnity(callback, callbackData, NULL, [err UTF8String]);
             return;
         }
 
         SKProduct* product = [XsollaUnityMobile.shared productBySku:sku];
         if (product == nil) {
             NSString* err = [[XsollaUnityMobile shared] errorJsonWithMessage:@"Product not found" code:kXsollaPurchaseErrorCodeInternal];
-            callback(callbackData, NULL, [err UTF8String]);
+            XsollaCallUnity(callback, callbackData, NULL, [err UTF8String]);
             return;
         }
         
@@ -1400,7 +1426,7 @@ extern "C"
         }
         
         XsollaUnityMobile.shared.purchaseCallbacks[key] = ^(NSString *jsonResult, NSString *error) {
-            callback(callbackData, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
+            XsollaCallUnity(callback, callbackData, jsonResult ? [jsonResult UTF8String] : NULL, error ? [error UTF8String] : NULL);
         };
         [XsollaUnityMobile.shared.openPayments addObject:payment];
 
@@ -1415,12 +1441,12 @@ extern "C"
         for (SKPaymentTransaction* t in [SKPaymentQueue defaultQueue].transactions) {
             if ([t.payment.productIdentifier isEqualToString:sku]) {
                 [[SKPaymentQueue defaultQueue] finishTransaction:t];
-                callback(callbackData, "{}", NULL);
+                XsollaCallUnity(callback, callbackData, "{}", NULL);
                 return;
             }
         }
         
-        callback(callbackData, NULL, "Transaction not found");
+        XsollaCallUnity(callback, callbackData, NULL, "Transaction not found");
     }
 
     void _XsollaUnityBridgeValidate(const char* idCStr, const char* skuCStr, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
@@ -1431,7 +1457,7 @@ extern "C"
         };
         
         if (idCStr == NULL) {
-            callback(callbackData, [toJson(NO) UTF8String], "Transaction id is null");
+            XsollaCallUnity(callback, callbackData, [toJson(NO) UTF8String], "Transaction id is null");
             return;
         }
     
@@ -1454,64 +1480,12 @@ extern "C"
             [[SKPaymentQueue defaultQueue] validateTransaction:transaction completion:^(BOOL success, NSError * _Nullable error) {
                 XsollaUnityLog(SKLogLevelVerbose, @"_XsollaUnityBridgeValidate callback %d, %@", success, error);
 
-                callback(callbackData, [toJson(success) UTF8String], error ? [error.description UTF8String] : NULL);
+                XsollaCallUnity(callback, callbackData, [toJson(success) UTF8String], error ? [error.description UTF8String] : NULL);
             }];
         }
         else {
-            callback(callbackData, [toJson(NO) UTF8String], "Transaction not found");
+            XsollaCallUnity(callback, callbackData, [toJson(NO) UTF8String], "Transaction not found");
         }
-    }
-
-    void _XsollaUnityBridgeLoginWidget(const char* settingsJson, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
-        SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
-        XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeLoginWidget %s", settingsJson);
-        
-        SKPaymentSettings* settings = _JsonToPaymentSettingsWithLogLevel(settingsJson, logLevel);
-        if (settings == nil) {
-            callback(callbackData, NULL, "Invalid settings");
-            return;
-        }
-                
-        [[XMLoginManager shared] authWithXsollaWidgetWithSettings:settings completion:^(XMAccessTokenInfo * _Nullable token, NSError * _Nullable error) {
-            NSString* result = [token toJsonString];
-            callback(callbackData, result ? [result UTF8String] : NULL, error ? [error.description UTF8String] : NULL);
-        }];
-    }
-
-    void _XsollaUnityBridgeLoginWithSocialAccount(const char* settingsJson, const char* providerCStr, const char* accessTokenCStr, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
-        SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
-        XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeLoginWithSocialAccount with provider %s and access token %s, %s", providerCStr, accessTokenCStr, settingsJson);
-        
-        SKPaymentSettings* settings = _JsonToPaymentSettingsWithLogLevel(settingsJson, logLevel);
-        if (settings == nil) {
-            callback(callbackData, NULL, "Invalid settings");
-            return;
-        }
-        
-        NSString* providerName = providerCStr ? [NSString stringWithUTF8String:providerCStr] : nil;
-        NSString* accessToken = accessTokenCStr ? [NSString stringWithUTF8String:accessTokenCStr] : nil;
-        
-        if (providerName == nil || accessToken == nil) {
-            callback(callbackData, NULL, "Invalid provider name / access token");
-            return;
-        }
-        
-        XMSocialNetworkProvider provider = XMSocialNetworkProviderXsolla;
-        
-        if ([providerName isEqualToString:@"xsolla"]) {
-            provider = XMSocialNetworkProviderXsolla;
-        } else if ([providerName isEqualToString:@"epicgames"]) {
-            provider = XMSocialNetworkProviderEpicgames;
-        } else {
-            XsollaUnityLogWithOverride(logLevel, SKLogLevelWarning, @"_XsollaUnityBridgeLoginWithSocialAccount: unsupported socialProvider name value: %@", providerName);
-            callback(callbackData, NULL, "Unsupported social provider");
-            return;
-        }
-        
-        [[XMLoginManager shared] authWithSocialProviderWithSettings:settings provider:provider socialAccessToken:accessToken completion:^(XMAccessTokenInfo * _Nullable token, NSError * _Nullable error) {
-            NSString* result = [token toJsonString];
-            callback(callbackData, result ? [result UTF8String] : NULL, error ? [error.description UTF8String] : NULL);
-        }];
     }
 
     void _XsollaUnityBridgeOpenWebView(const char* settingsJson, const char* urlC, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
@@ -1520,33 +1494,19 @@ extern "C"
         
         SKPaymentSettings* settings = _JsonToPaymentSettingsWithLogLevel(settingsJson, logLevel);
         if (settings == nil) {
-            callback(callbackData, NULL, "Invalid settings");
+            XsollaCallUnity(callback, callbackData, NULL, "Invalid settings");
             return;
         }
         
 #if 0
         NSString* url = [NSString stringWithUTF8String:urlC];
         
-        [[XMLoginManager shared] openWebViewWithUrl:[NSURL URLWithString:url] settings:settings completion:^() {
-            callback(callbackData, "{}", NULL);
+        [XMWebView openWithUrl:[NSURL URLWithString:url] settings:settings completion:^() {
+            XsollaCallUnity(callback, callbackData, "{}", NULL);
         }];
 #else
-        callback(callbackData, NULL, "Not implemented");
+        XsollaCallUnity(callback, callbackData, NULL, "Not implemented");
 #endif
-    }
-
-    void _XsollaUnityBridgeClearToken(const char* settingsJson, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
-        SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
-        XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeClearToken");
-
-        SKPaymentSettings* settings = _JsonToPaymentSettingsWithLogLevel(settingsJson, logLevel);
-        if (settings == nil) {
-            callback(callbackData, NULL, "Invalid settings");
-            return;
-        }
-
-        [[XMLoginManager shared] clearWidgetAuthTokenWithSettings:settings];
-        callback(callbackData, "{}", NULL);
     }
 
     // Installed by C# before initialize, so the SDK's warnings and errors reach the Unity log.
@@ -1571,7 +1531,7 @@ extern "C"
         [[XsollaUnityMobile shared] endSessionBecause:@"the store client was deinitialized"];
         [XsollaUnityMobile destroy];
         
-        callback(callbackData, "{}", NULL);
+        XsollaCallUnity(callback, callbackData, "{}", NULL);
     }
     
     void _XsollaUnityBridgeGetAccessToken(XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
@@ -1581,9 +1541,9 @@ extern "C"
         NSString* result = [NSString stringWithFormat:@"{ token: \"%@\" }", token];
 
         if (token)
-            callback(callbackData, [result UTF8String], NULL);
+            XsollaCallUnity(callback, callbackData, [result UTF8String], NULL);
         else
-            callback(callbackData, NULL, "Not logged in.");
+            XsollaCallUnity(callback, callbackData, NULL, "Not logged in.");
     }
 
     void _XsollaUnityBridgeUpdateAccessToken(const char* tokenCStr, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
@@ -1592,40 +1552,18 @@ extern "C"
         NSString* token = tokenCStr ? [NSString stringWithUTF8String:tokenCStr] : nil;
 
         if (token == nil || [token length] == 0) {
-            callback(callbackData, NULL, "Invalid token, null or empty");
+            XsollaCallUnity(callback, callbackData, NULL, "Invalid token, null or empty");
             return;
         }
 
         SKPaymentSettings* settings = XsollaUnityMobile.shared.settings;
         if (settings == nil) {
-            callback(callbackData, NULL, "Invalid settings, was SDK initialized?");
+            XsollaCallUnity(callback, callbackData, NULL, "Invalid settings, was SDK initialized?");
             return;
         }
         
         settings.customLoginToken = token;
-        callback(callbackData, "{}", NULL);
-    }
-
-    void _XsollaUnityBridgeRefreshToken(const char* settingsJson, const char* tokenCStr, const char* refreshTokenCStr, int expirationTime, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
-        SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
-        XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeRefreshToken");
-        
-        SKPaymentSettings* settings = _JsonToPaymentSettingsWithLogLevel(settingsJson, logLevel);
-        if (settings == nil) {
-            callback(callbackData, NULL, "Invalid settings");
-            return;
-        }
-
-        NSString* token = [NSString stringWithUTF8String:tokenCStr];
-        NSString* refreshToken = [NSString stringWithUTF8String:refreshTokenCStr];
-        NSDate* expiresIn = [NSDate dateWithTimeIntervalSinceNow:expirationTime];
-
-        XMAccessTokenInfo* tokenInfo = [[XMAccessTokenInfo alloc] initWithAccessToken:token expiresIn:expiresIn refreshToken:refreshToken tokenType:@"bearer"];
-
-        [[XMLoginManager shared] refreshWidgetAuthToken:tokenInfo settings:settings completion:^(XMAccessTokenInfo * _Nullable token, NSError * _Nullable error) {
-            NSString* result = [token toJsonString];
-            callback(callbackData, result ? [result UTF8String] : NULL, result ? NULL : (error ? [error.description UTF8String] : "failed to parse token"));
-        }];
+        XsollaCallUnity(callback, callbackData, "{}", NULL);
     }
 
     void _XsollaUnityBridgeGetWebViewDismissUrl(const char* settingsJson, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
@@ -1634,38 +1572,23 @@ extern "C"
         
         SKPaymentSettings* settings = _JsonToPaymentSettingsWithLogLevel(settingsJson, logLevel);
         if (settings == nil) {
-            callback(callbackData, NULL, "Invalid settings");
+            XsollaCallUnity(callback, callbackData, NULL, "Invalid settings");
             return;
         }
 
         NSString* result = [NSString stringWithFormat:@"{ url: \"%@\" }", settings.webViewDismissRedirectUrl];
 
-        callback(callbackData, [result UTF8String], NULL);
+        XsollaCallUnity(callback, callbackData, [result UTF8String], NULL);
     }
 
-    void _XsollaUnityBridgeLoadWidgetAuthToken(const char* settingsJson, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
-        SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
-        XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeLoadWidgetAuthToken");
-        
-        SKPaymentSettings* settings = _JsonToPaymentSettingsWithLogLevel(settingsJson, logLevel);
-        if (settings == nil) {
-            callback(callbackData, NULL, "Invalid settings");
-            return;
-        }
 
-        [[XMLoginManager shared] loadWidgetAuthTokenWithSettings:settings completion:^(XMAccessTokenInfo * _Nullable token, NSError * _Nullable error) {
-            NSString* result = [token toJsonString];
-            callback(callbackData, result ? [result UTF8String] : NULL, result ? NULL : (error ? [error.description UTF8String] : "failed to parse token"));
-        }];
-    }
-    
     void _XsollaUnityBridgeGetAppleStorefront(XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
         XsollaUnityLog(SKLogLevelVerbose, @"_XsollaUnityBridgeGetAppleStorefront");
         
         [SKPaymentQueue loadCurrentStorefrontCountryCodeWithCompletion:^(NSString * _Nullable countryCode) {
             NSString* result = [NSString stringWithFormat:@"{ storefront: \"%@\" }", countryCode ? countryCode : @""];
             
-            callback(callbackData, [result UTF8String], NULL);
+            XsollaCallUnity(callback, callbackData, [result UTF8String], NULL);
         }];
     }
 
@@ -1675,7 +1598,7 @@ extern "C"
         [SKPaymentQueue checkIfRunningInAlternativeDistributionWithCompletion:^(BOOL isRunningInAlternativeDistribution) {
             NSString* result = [NSString stringWithFormat:@"{ isRunningInAlternativeDistribution: %@ }", isRunningInAlternativeDistribution ? @"true" : @"false"];
             
-            callback(callbackData, [result UTF8String], NULL);
+            XsollaCallUnity(callback, callbackData, [result UTF8String], NULL);
         }];
     }
 
@@ -1683,5 +1606,6 @@ extern "C"
         XsollaUnityLog(SKLogLevelVerbose, @"_XsollaUnityBridgeCancelTransaction");
         
         BOOL wasCancelled = [[SKPaymentQueue defaultQueue] cancelTransaction];
+        (void)wasCancelled;
     }
 }
