@@ -23,11 +23,16 @@ namespace Xsolla.Core
 			}
 		}
 
+		/// <summary>
+		/// The requests in flight, guarded by a lock: Unity runs every coroutine on the main thread, but the plain .NET
+		/// SDK runs each on a thread of its own, so requests that end together would otherwise corrupt the list.
+		/// </summary>
 		private readonly List<UnityWebRequest> Requests = new List<UnityWebRequest>();
 
 		public bool IsBusy()
 		{
-			return Requests.Count > 0;
+			lock (Requests)
+				return Requests.Count > 0;
 		}
 
 		private void Awake()
@@ -37,8 +42,11 @@ namespace Xsolla.Core
 
 		private void OnDestroy()
 		{
-			Requests.ForEach(r => r.Dispose());
-			Requests.Clear();
+			lock (Requests)
+			{
+				Requests.ForEach(r => r.Dispose());
+				Requests.Clear();
+			}
 
 			StopAllCoroutines();
 		}
@@ -48,12 +56,14 @@ namespace Xsolla.Core
 			webRequest.disposeDownloadHandlerOnDispose = true;
 			webRequest.disposeUploadHandlerOnDispose = true;
 			webRequest.disposeCertificateHandlerOnDispose = true;
-			Requests.Add(webRequest);
+			lock (Requests)
+				Requests.Add(webRequest);
 
 			yield return StartCoroutine(SendWebRequest(webRequest));
 			onComplete?.Invoke();
 
-			Requests.Remove(webRequest);
+			lock (Requests)
+				Requests.Remove(webRequest);
 		}
 
 		private static IEnumerator SendWebRequest(UnityWebRequest webRequest)

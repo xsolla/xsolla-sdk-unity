@@ -1088,6 +1088,12 @@ namespace Xsolla.SDK.Store
                     );
                 }
 
+#if UNITY_IOS && !UNITY_EDITOR
+                // iOS: the consume is what finishes the native transaction, and for a non-consumable it consumes
+                // nothing. Left unfinished, the native SDK refuses restores for the rest of the launch.
+                _storeClient.ConsumeProduct(sku, 1, transactionId, onSuccess: () => { }, onError: _ => { });
+#endif
+
                 onSuccess?.Invoke();
             }
             else if (isTracked && _consumedPurchases.Contains(purchase))

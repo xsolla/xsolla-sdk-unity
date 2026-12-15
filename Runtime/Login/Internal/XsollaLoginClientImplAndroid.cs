@@ -9,6 +9,45 @@ namespace Xsolla.SDK.Login
     {
         private const string Tag = "XsollaLoginClientImplAndroid";
 
+        public void LoginWithPassword(XsollaClientConfiguration configuration, string username, string password, LoginResultFunc onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            XsollaLogger.Debug(Tag, $"{nameof(LoginWithPassword)}: {configuration}");
+
+            RunOnStartThread.Create();
+
+            XsollaClientBridgeHelpersAndroid.JavaCall(
+                method: "LoginWithPassword",
+                onError: error => onError?.Invoke(XsollaLoginClientHelpers.JsonToPasswordError(error)),
+                args: () => new object[] {
+                    XsollaClientHelpers.ConfigurationToJson(configuration),
+                    username ?? string.Empty,
+                    password ?? string.Empty,
+                    XsollaClientBridgeHelpersAndroid.CreateCallback(nameof(LoginWithPassword),
+                        onSuccess: token => onSuccess?.Invoke(XsollaLoginClientHelpers.JsonToLoginTokenInfo(token)),
+                        onError: error => onError?.Invoke(XsollaLoginClientHelpers.JsonToPasswordError(error))
+                    )
+                }
+            );
+        }
+
+        public void Register(XsollaClientConfiguration configuration, string username, string password, string email, XsollaLoginClientRegisterArgs args, Action onSuccess, Action<XsollaLoginPasswordError> onError) =>
+            NotSupported(nameof(Register), onError);
+
+        public void ResetPassword(XsollaClientConfiguration configuration, string email, Action onSuccess, Action<XsollaLoginPasswordError> onError) =>
+            NotSupported(nameof(ResetPassword), onError);
+
+        public void ResendConfirmationLink(XsollaClientConfiguration configuration, string username, Action onSuccess, Action<XsollaLoginPasswordError> onError) =>
+            NotSupported(nameof(ResendConfirmationLink), onError);
+
+        /// <summary>
+        /// Completes an email + password Xsolla Login call with an error: the native Android SDK has no such call.
+        /// </summary>
+        private static void NotSupported(string method, Action<XsollaLoginPasswordError> onError)
+        {
+            XsollaLogger.Warning(Tag, $"{method} is not supported on Android yet");
+            onError?.Invoke(XsollaLoginPasswordError.Message($"{method} is not supported on Android yet"));
+        }
+
         public void Login(XsollaClientConfiguration configuration, LoginResultFunc onSuccess, ErrorFunc onError) =>
             LoginImpl(configuration, javaMethodName: "LoginWithWidget", logTag: "Login", onSuccess, onError);
 

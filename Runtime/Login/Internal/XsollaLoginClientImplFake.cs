@@ -25,6 +25,30 @@ namespace Xsolla.SDK.Login
             onSuccess?.Invoke(XsollaLoginToken.Empty);
         }
 
+        public void LoginWithPassword(XsollaClientConfiguration configuration, string username, string password, LoginResultFunc onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            XsollaLogger.Debug(Tag, "LoginWithPassword");
+            onSuccess?.Invoke(XsollaLoginToken.Empty);
+        }
+
+        public void Register(XsollaClientConfiguration configuration, string username, string password, string email, XsollaLoginClientRegisterArgs args, Action onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            XsollaLogger.Debug(Tag, "Register");
+            onSuccess?.Invoke();
+        }
+
+        public void ResetPassword(XsollaClientConfiguration configuration, string email, Action onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            XsollaLogger.Debug(Tag, "ResetPassword");
+            onSuccess?.Invoke();
+        }
+
+        public void ResendConfirmationLink(XsollaClientConfiguration configuration, string username, Action onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            XsollaLogger.Debug(Tag, "ResendConfirmationLink");
+            onSuccess?.Invoke();
+        }
+
         public void ClearToken(XsollaClientConfiguration configuration, ClearTokenResultFunc onSuccess, ErrorFunc onError)
         {
             XsollaLogger.Debug(Tag, "ClearToken");

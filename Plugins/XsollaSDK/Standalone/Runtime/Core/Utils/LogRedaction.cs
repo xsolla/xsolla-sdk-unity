@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace Xsolla.Core
 {
 	/// <summary>
-	/// Masks secret values in text bound for the log: request URLs, form bodies, responses and tokens.
+	/// Masks secret values in text bound for the log: request URLs, form and JSON bodies, responses, tokens and passwords.
 	/// </summary>
 	/// <remarks>
 	/// Off until a client configuration turns it on with <c>secretsObfuscated</c>; then it masks in every build.
@@ -57,6 +57,17 @@ namespace Xsolla.Core
 		);
 
 		/// <summary>
+		/// The string value of a JSON key that names a password: <c>password</c>, <c>new_password</c> and the like.
+		/// </summary>
+		/// <remarks>
+		/// Each character of the value as it was before JSON escaping, <c>\"</c> and <c>\uXXXX</c> included, is one
+		/// capture of the <c>character</c> group, so the capture count is the password's length.
+		/// </remarks>
+		private static readonly Regex PasswordJsonValue = new Regex(
+			@"(?<=""(?:[a-z]+_)*password""\s*:\s*"")(?<character>\\u[0-9A-Fa-f]{4}|\\.|[^""\\])*"
+		);
+
+		/// <summary>
 		/// UTF-8 that writes an unpaired surrogate as <c>?</c>, the way Java's <c>String.getBytes(UTF_8)</c> does,
 		/// so that even a malformed value hashes as it does natively.
 		/// </summary>
@@ -81,11 +92,24 @@ namespace Xsolla.Core
 			return _isEnabled ? MaskAllButTail(secret) : secret;
 		}
 
+		/// <remarks>
+		/// A password is replaced by its length alone, which tells a truncated or empty value apart without exposing any
+		/// part of it.
+		/// </remarks>
 		internal static string MaskSecrets(string text)
 		{
-			return string.IsNullOrEmpty(text)
-				? text
-				: SecretJsonValue.Replace(SecretParameterValue.Replace(text, MASK), MASK);
+			if (string.IsNullOrEmpty(text))
+			{
+				return text;
+			}
+			else
+			{
+				var withoutPasswords = PasswordJsonValue.Replace(text, match =>
+					$"<masked, {match.Groups["character"].Captures.Count} chars>"
+				);
+
+				return SecretJsonValue.Replace(SecretParameterValue.Replace(withoutPasswords, MASK), MASK);
+			}
 		}
 
 		/// <remarks>

@@ -71,6 +71,12 @@ namespace Xsolla.Core
 			set => oauthClientId = value;
 		}
 
+		/// <summary>
+		/// Whether an OAuth 2.0 client ID is configured: the configuration's default of <c>-1</c>, <c>0</c> and any
+		/// other non-positive value all mean none.
+		/// </summary>
+		public bool HasOAuthClientId => oauthClientId > 0;
+
 		public string CallbackUrl
 		{
 			get => callbackUrl;

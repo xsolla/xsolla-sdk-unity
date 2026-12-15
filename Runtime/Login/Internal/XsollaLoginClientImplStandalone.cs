@@ -136,6 +136,91 @@ namespace Xsolla.SDK.Login
             );
         }
 
+        public void LoginWithPassword(XsollaClientConfiguration configuration, string username, string password, LoginResultFunc onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            _settings = FillFromConfiguration(configuration);
+
+            XsollaLogger.Debug(Tag, "LoginWithPassword");
+
+            XsollaAuth.SignIn(
+                _settings,
+                username: username,
+                password: password,
+                onSuccess: () =>
+                {
+                    XsollaLogger.Debug(Tag, "LoginWithPassword onSuccess");
+                    onSuccess?.Invoke(TokenCurrent(_settings));
+                },
+                onError: error =>
+                {
+                    XsollaLogger.Debug(Tag, $"LoginWithPassword onError {error}");
+                    onError?.Invoke(XsollaLoginPasswordError.FromLoginApiErrorCode(error.errorCode, error.ToString()));
+                }
+            );
+        }
+
+        public void Register(XsollaClientConfiguration configuration, string username, string password, string email, XsollaLoginClientRegisterArgs args, Action onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            _settings = FillFromConfiguration(configuration);
+
+            XsollaLogger.Debug(Tag, "Register");
+
+            XsollaAuth.Register(
+                _settings,
+                username: username,
+                password: password,
+                email: email,
+                onSuccess: () => onSuccess?.Invoke(),
+                onError: error =>
+                {
+                    XsollaLogger.Debug(Tag, $"Register onError {error}");
+                    onError?.Invoke(XsollaLoginPasswordError.FromLoginApiErrorCode(error.errorCode, error.ToString()));
+                },
+                redirectUri: args.redirectUri,
+                locale: configuration.GetCurrentLocale()?.nativeCode,
+                acceptConsent: args.acceptConsent,
+                promoEmailAgreement: args.promoEmailAgreement
+            );
+        }
+
+        public void ResetPassword(XsollaClientConfiguration configuration, string email, Action onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            _settings = FillFromConfiguration(configuration);
+
+            XsollaLogger.Debug(Tag, "ResetPassword");
+
+            XsollaAuth.ResetPassword(
+                _settings,
+                email: email,
+                onSuccess: () => onSuccess?.Invoke(),
+                onError: error =>
+                {
+                    XsollaLogger.Debug(Tag, $"ResetPassword onError {error}");
+                    onError?.Invoke(XsollaLoginPasswordError.FromLoginApiErrorCode(error.errorCode, error.ToString()));
+                },
+                locale: configuration.GetCurrentLocale()?.nativeCode
+            );
+        }
+
+        public void ResendConfirmationLink(XsollaClientConfiguration configuration, string username, Action onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            _settings = FillFromConfiguration(configuration);
+
+            XsollaLogger.Debug(Tag, "ResendConfirmationLink");
+
+            XsollaAuth.ResendConfirmationLink(
+                _settings,
+                username: username,
+                onSuccess: () => onSuccess?.Invoke(),
+                onError: error =>
+                {
+                    XsollaLogger.Debug(Tag, $"ResendConfirmationLink onError {error}");
+                    onError?.Invoke(XsollaLoginPasswordError.FromLoginApiErrorCode(error.errorCode, error.ToString()));
+                },
+                locale: configuration.GetCurrentLocale()?.nativeCode
+            );
+        }
+
         public void ClearToken(XsollaClientConfiguration configuration, ClearTokenResultFunc onSuccess, ErrorFunc onError)
         {
             _settings = FillFromConfiguration(configuration);
@@ -181,7 +266,7 @@ namespace Xsolla.SDK.Login
         }
 
         public bool CanRefreshToken =>
-            (_settings.OAuthClientId != -1 && _settings.OAuthClientId != 0) &&
+            _settings.HasOAuthClientId &&
             !string.IsNullOrEmpty(_settings.XsollaToken.RefreshToken);
 
         public void RefreshToken(XsollaClientConfiguration configuration, XsollaLoginToken token, LoginResultFunc onSuccess, ErrorFunc onError)
@@ -195,7 +280,7 @@ namespace Xsolla.SDK.Login
             if (!string.IsNullOrEmpty(token?.refreshToken))
                 _settings.XsollaToken.Create(token.accessToken, token.refreshToken, isBasedOnDeviceId: _settings.XsollaToken.IsBasedOnDeviceId);
 
-            if (_settings.OAuthClientId != -1 && _settings.OAuthClientId != 0) {
+            if (_settings.HasOAuthClientId) {
                 if (!string.IsNullOrEmpty(_settings.XsollaToken.RefreshToken)) {
                     XsollaAuth.RefreshToken(
                         _settings,
@@ -272,7 +357,7 @@ namespace Xsolla.SDK.Login
         static XsollaLoginToken TokenCurrent(XsollaSettings settings) => new XsollaLoginToken(
             accessToken: settings.XsollaToken.AccessToken,
             refreshToken: settings.XsollaToken.RefreshToken,
-            expirationDate: (settings.OAuthClientId != -1 &&  settings.OAuthClientId != 0) ? settings.XsollaToken.ExpirationTime : 0
+            expirationDate: settings.HasOAuthClientId ? settings.XsollaToken.ExpirationTime : 0
         );
 
     }

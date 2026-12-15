@@ -2,6 +2,7 @@ package com.xsolla.mobile.unity;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -40,11 +41,13 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** @noinspection unused*/
 public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedListener {
@@ -295,6 +298,18 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
                 );
             }
 
+            /**
+             * The session a native sign-in, restore or renewal answered, expiring now when its token tells no expiry.
+             */
+            @NonNull
+            public static Success of(@NonNull final LoginInfo loginInfo) {
+                return new Success(
+                    loginInfo.getToken(),
+                    loginInfo.getRefreshToken().orElse(null),
+                    loginInfo.getToken().getValue().getExpiryTime().orElse(ExpiryTime.now())
+                );
+            }
+
             private Success(
                 @NonNull final String accessToken,
                 @Nullable final String refreshToken,
@@ -393,6 +408,102 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
                 assert this instanceof Failure;
                 onFailure.accept((Failure) this);
             }
+        }
+    }
+
+    /**
+     * Which kind of session the user last signed in with, per login project and OAuth 2.0 client, kept across launches.
+     * <p>
+     * The native SDK saves one session per kind of sign-in, but has no query for the kind the user last chose, so the
+     * bridge records it after each native sign-in success and routes restores, renewals and sign-outs by it. A password
+     * session must never reach the widget calls: their renewal saves it as a widget session, and their failure opens the
+     * widget UI. No record means a widget session, which every install signed in with before password sign-in existed.
+     * <p>
+     * {@link #clear} starts a new generation, and {@link #record} records nothing for a sign-in that began in an earlier
+     * one: the sign-out that ran meanwhile discarded what that sign-in saved.
+     */
+    static final class LoginSessionKinds {
+        /** The bridge's own preferences file, apart from the native SDK's. */
+        @NonNull
+        static final String PREFERENCES_NAME = "com.xsolla.mobile.unity.login_sessions";
+
+        enum Kind {
+            WIDGET("widget"),
+            PASSWORD("password");
+
+            /** The value stored for the kind. */
+            @NonNull
+            final String value;
+
+            Kind(@NonNull final String value) {
+                this.value = value;
+            }
+        }
+
+        @NonNull
+        private final SharedPreferences preferences;
+
+        /** The number of {@link #clear} calls so far. */
+        private long generation = 0;
+
+        LoginSessionKinds(@NonNull final SharedPreferences preferences) {
+            this.preferences = preferences;
+        }
+
+        /**
+         * The generation a sign-in starting now belongs to, for {@link #record}.
+         */
+        synchronized long getGeneration() {
+            return generation;
+        }
+
+        /**
+         * Whether the user last signed in to the client of {@code args} with a password.
+         */
+        synchronized boolean isPassword(@NonNull final LoginXsollaPassword.Args args) {
+            return Kind.PASSWORD.value.equals(preferences.getString(key(args), null));
+        }
+
+        /**
+         * Records {@code kind} as the last sign-in unless {@link #clear} ran after the sign-in began in {@code generation},
+         * and answers whether it did.
+         */
+        synchronized boolean record(
+            @NonNull final LoginXsollaPassword.Args args, @NonNull final Kind kind, final long generation
+        ) {
+            if (generation != this.generation) {
+                return false;
+            } else {
+                preferences.edit().putString(key(args), kind.value).apply();
+                return true;
+            }
+        }
+
+        /**
+         * Drops the record of the client of {@code args}, for a saved session the native SDK found gone; sign-ins already
+         * running still record.
+         */
+        synchronized void forget(@NonNull final LoginXsollaPassword.Args args) {
+            preferences.edit().remove(key(args)).apply();
+        }
+
+        /**
+         * Drops the record of the client of {@code args}, where the configuration names one, and starts a new
+         * generation, so no sign-in already running records.
+         */
+        synchronized void clear(@Nullable final LoginXsollaPassword.Args args) {
+            generation++;
+            if (args != null) {
+                preferences.edit().remove(key(args)).apply();
+            }
+        }
+
+        /**
+         * The preference key of the client of {@code args}: its login project and its OAuth 2.0 client ID.
+         */
+        @NonNull
+        static String key(@NonNull final LoginXsollaPassword.Args args) {
+            return "kind." + args.getLoginUuid() + "." + args.getOAuth2ClientId().toInteger();
         }
     }
 
@@ -537,9 +648,15 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
     @NonNull
     private final ConsumeActivityTracker consumeActivity = new ConsumeActivityTracker();
 
+    @NonNull
+    private final LoginSessionKinds loginSessionKinds;
+
     /** @noinspection unused*/
     public XsollaStoreClientNativeAndroid(@NonNull final Activity activity) {
         this.activity = activity;
+        this.loginSessionKinds = new LoginSessionKinds(
+            activity.getApplicationContext().getSharedPreferences(LoginSessionKinds.PREFERENCES_NAME, Context.MODE_PRIVATE)
+        );
     }
 
     static void logDebug(String msg) {
@@ -1773,11 +1890,7 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
                                 // Left.
                                 err -> new LoginResult.Failure(err.toString()),
                                 // Right.
-                                loginInfo -> new LoginResult.Success(
-                                    loginInfo.getToken(),
-                                    loginInfo.getRefreshToken().orElse(null),
-                                    loginInfo.getToken().getValue().getExpiryTime().orElse(ExpiryTime.now())
-                                )
+                                LoginResult.Success::of
                             ))
                         );
                     } else {
@@ -1815,6 +1928,64 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
         );
     }
 
+    /**
+     * Signs the user in with a username or email and a password, answering the session, or the error as
+     * {@link JsonHelper#createPasswordErrorJson} encodes it.
+     * <p>
+     * One session at a time: a success signs the user out of the widget session, whose failure is only logged, and
+     * routes later restores, renewals and sign-outs to the password session. A {@code ClearToken} that runs meanwhile
+     * discards the new session, so the sign-in then answers an error and records nothing. Neither the username nor the
+     * password is logged.
+     */
+    public void LoginWithPassword(
+        @NonNull final String argsJson,
+        @NonNull final String username,
+        @NonNull final String password,
+        @NonNull final IXsollaUnityBridgeJsonCallback callback
+    ) {
+        logDebug("LoginWithPassword: " + maskJson(argsJson));
+
+        final long generation = loginSessionKinds.getGeneration();
+        final var maybeJson = JsonHelper.parse(argsJson);
+        final var maybeArgs = maybeJson.flatMap(JsonHelper::parsePasswordSessionArgs);
+
+        if (maybeArgs.isPresent()) {
+            final var args = maybeArgs.get();
+
+            LoginXsollaPassword.signIn(activity, args, username, password, either -> either.voidFold(
+                err -> callback.onError(JsonHelper.passwordErrorToJson(err)),
+                loginInfo -> {
+                    if (loginSessionKinds.record(args, LoginSessionKinds.Kind.PASSWORD, generation)) {
+                        maybeJson.flatMap(JsonHelper::parseWidgetSessionArgs).ifPresent(widgetArgs ->
+                            LoginXsollaWidget.signOut(activity, widgetArgs, signOut -> signOut.ifLeft(err ->
+                                logError("[LoginWithPassword] Failed to sign out of the widget session: " + err)
+                            ))
+                        );
+
+                        try {
+                            callback.onSuccess(LoginResult.Success.of(loginInfo).toJson(true).toString());
+                        } catch (Exception e) {
+                            callback.onError(JsonHelper.createPasswordErrorJson(
+                                "Failed to convert authentication data to JSON: " + e,
+                                JsonHelper.PasswordFailureReason.Other
+                            ));
+                        }
+                    } else {
+                        callback.onError(JsonHelper.createPasswordErrorJson(
+                            "The sign-in was discarded: ClearToken signed the user out while it ran",
+                            JsonHelper.PasswordFailureReason.Other
+                        ));
+                    }
+                }
+            ));
+        } else {
+            mainThreadHandler.post(() -> callback.onError(JsonHelper.createPasswordErrorJson(
+                "No valid authentication configuration provided: the settings need a login ID and an OAuth 2.0 client ID",
+                JsonHelper.PasswordFailureReason.Other
+            )));
+        }
+    }
+
     public void LoginWithWidget(
         @NonNull final String argsJson,
         @NonNull final IXsollaUnityBridgeJsonCallback callback
@@ -1842,62 +2013,58 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
         final var future = new CompletableFuture<LoginResult>();
 
         CompletableFuture.runAsync(() -> {
-            final var maybeArgs = JsonHelper
-                .parse(argsJsonStr)
-                .flatMap(JsonHelper::parseLoginWidgetArgs);
+            final var maybePasswordArgs = JsonHelper.parse(argsJsonStr)
+                .flatMap(JsonHelper::parsePasswordSessionArgs)
+                .filter(loginSessionKinds::isPassword);
 
-            final var maybeArgsWithLoginInfo = maybeArgs.flatMap(args ->
-                JsonHelper.parse(loginInfoJsonStr).flatMap(json -> Optional
-                    .ofNullable(LoginResult.Success.parseJson(json, true))
-                    .flatMap(loginResult -> TokenValue
-                        .of(loginResult.accessToken)
-                        .mapRight(authTokenValue -> Pair.create(args,
-                            new LoginInfo(
-                                AuthToken.of(authTokenValue.withCustomExpiryTime(
-                                    ExpiryTime.ofDate(loginResult.accessTokenExpiryTime)
-                                )),
-                                TokenValue.of(loginResult.refreshToken)
-                                    .mapRight(AuthRefreshToken::of)
-                                    .getRightOr((AuthRefreshToken) null)
-                            )
-                        ))
-                        .fold(
+            if (maybePasswordArgs.isPresent()) {
+                final var passwordArgs = maybePasswordArgs.get();
+                final var maybeLoginInfo = JsonHelper.parseLoginInfo(loginInfoJsonStr);
+
+                if (maybeLoginInfo.isPresent()) {
+                    LoginXsollaPassword.refreshToken(maybeLoginInfo.get(), activity, passwordArgs, either ->
+                        future.complete(either.fold(
                             err -> {
-                                logError(String.format(Locale.getDefault(),
-                                    "[RefreshToken] Failed to parse the login token:\n%s",
-                                    err
-                                ));
-                                return Optional.empty();
+                                if (err == LoginXsollaPassword.SIGN_IN_REQUIRED) {
+                                    loginSessionKinds.forget(passwordArgs);
+                                }
+                                return new LoginResult.Failure(err.toString());
                             },
-                            Optional::of
-                        )
-                    )
-                )
-            );
-
-            if (maybeArgsWithLoginInfo.isPresent()) {
-                final var argsWithLoginInfo = maybeArgsWithLoginInfo.get();
-
-                LoginXsollaWidget.refreshToken(
-                    argsWithLoginInfo.second,
-                    activity,
-                    argsWithLoginInfo.first,
-                    true,
-                    either -> future.complete(either.fold(
-                        // Error.
-                        err -> new LoginResult.Failure(err.toString()),
-                        // Success.
-                        result -> new LoginResult.Success(
-                            result.getToken(),
-                            result.getRefreshToken().orElse(null),
-                            result.getToken().getValue().getExpiryTime().orElse(ExpiryTime.now())
-                        )
-                    ))
-                );
+                            LoginResult.Success::of
+                        ))
+                    );
+                } else {
+                    future.complete(new LoginResult.Failure(
+                        "No valid authentication configuration provided."
+                    ));
+                }
             } else {
-                future.complete(new LoginResult.Failure(
-                    "No valid authentication configuration provided."
-                ));
+                final var maybeArgsWithLoginInfo = JsonHelper.parse(argsJsonStr)
+                    .flatMap(JsonHelper::parseLoginWidgetArgs)
+                    .flatMap(args -> JsonHelper.parseLoginInfo(loginInfoJsonStr).map(loginInfo ->
+                        Pair.create(args, loginInfo)
+                    ));
+
+                if (maybeArgsWithLoginInfo.isPresent()) {
+                    final var argsWithLoginInfo = maybeArgsWithLoginInfo.get();
+
+                    LoginXsollaWidget.refreshToken(
+                        argsWithLoginInfo.second,
+                        activity,
+                        argsWithLoginInfo.first,
+                        true,
+                        either -> future.complete(either.fold(
+                            // Error.
+                            err -> new LoginResult.Failure(err.toString()),
+                            // Success.
+                            LoginResult.Success::of
+                        ))
+                    );
+                } else {
+                    future.complete(new LoginResult.Failure(
+                        "No valid authentication configuration provided."
+                    ));
+                }
             }
         });
 
@@ -1924,23 +2091,60 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
             maskJson(argsJson)
         ));
 
-        final var maybeArgs = JsonHelper.parse(argsJson).flatMap(JsonHelper::parseWidgetSessionArgs);
+        final var maybeJson = JsonHelper.parse(argsJson);
+        final var maybeWidgetArgs = maybeJson.flatMap(JsonHelper::parseWidgetSessionArgs);
+        final var maybePasswordArgs = maybeJson.flatMap(JsonHelper::parsePasswordSessionArgs);
 
-        if (maybeArgs.isPresent()) {
-            LoginXsollaWidget.signOut(activity, maybeArgs.get(), either -> either.voidFold(
-                // An error means the session is still saved on this device: a sign-out whose server revoke alone
-                // fails is answered as success, the native SDK logging the failure as a warning.
-                err -> {
-                    logError("[ClearToken] Failed to sign out: " + err);
-                    callback.onError(err.toString());
-                },
-                unit -> callback.onSuccess(XsollaUnityBridgeJsonCallbackUtil.EMPTY_RESULT)
-            ));
-        } else {
-            logDebug("[ClearToken] The configuration names no widget session, so there is none to sign out of");
+        loginSessionKinds.clear(maybePasswordArgs.orElse(null));
 
-            mainThreadHandler.post(() -> callback.onSuccess(XsollaUnityBridgeJsonCallbackUtil.EMPTY_RESULT));
+        if (!maybeWidgetArgs.isPresent() && !maybePasswordArgs.isPresent()) {
+            logDebug("[ClearToken] The configuration names no session, so there is none to sign out of");
         }
+
+        final CompletableFuture<Optional<String>> widgetSignOut = maybeWidgetArgs.isPresent()
+            ? signOutFailure("widget", answer -> LoginXsollaWidget.signOut(activity, maybeWidgetArgs.get(), answer))
+            : CompletableFuture.completedFuture(Optional.empty());
+        final CompletableFuture<Optional<String>> passwordSignOut = maybePasswordArgs.isPresent()
+            ? signOutFailure("password", answer -> LoginXsollaPassword.signOut(activity, maybePasswordArgs.get(), answer))
+            : CompletableFuture.completedFuture(Optional.empty());
+
+        widgetSignOut
+            .thenCombine(passwordSignOut, (widgetFailure, passwordFailure) -> Stream.of(widgetFailure, passwordFailure)
+                .filter(Optional::isPresent)
+                .map(Optional::get)
+                .collect(Collectors.joining("\n"))
+            )
+            .thenAcceptAsync(failures -> {
+                if (failures.isEmpty()) {
+                    callback.onSuccess(XsollaUnityBridgeJsonCallbackUtil.EMPTY_RESULT);
+                } else {
+                    callback.onError(failures);
+                }
+            }, mainThreadHandler::post);
+    }
+
+    /**
+     * Runs the native sign-out {@code signOut} of the {@code session} session, answering its failure, or empty once the
+     * user is signed out of it on this device.
+     * <p>
+     * An error means the session is still saved: a sign-out whose server revoke alone fails is answered as success, the
+     * native SDK logging the failure as a warning.
+     */
+    @NonNull
+    private static CompletableFuture<Optional<String>> signOutFailure(
+        @NonNull final String session, @NonNull final Consumer<Consumer<Either<Error, Unit>>> signOut
+    ) {
+        final var future = new CompletableFuture<Optional<String>>();
+
+        signOut.accept(either -> future.complete(either.fold(
+            err -> {
+                logError("[ClearToken] Failed to sign out of the " + session + " session: " + err);
+                return Optional.of("Failed to sign out of the " + session + " session: " + err);
+            },
+            unit -> Optional.empty()
+        )));
+
+        return future;
     }
 
     public static String GetInstallerPackageName(@NonNull final Context context) {
@@ -2004,6 +2208,14 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
         }
     }
 
+    /**
+     * Signs the user in for {@code LoginWithWidget} and {@code LoginSilently}, by the password session where the user last
+     * signed in with a password, or else through the widget opened in {@code openMode}.
+     * <p>
+     * A password session is only restored. When none is saved any more, {@code LoginSilently} answers that error, and
+     * {@code LoginWithWidget} goes on with the widget. A widget success records a widget session and signs the user out
+     * of the password session, whose failure is only logged.
+     */
     private void LoginWithWidgetImpl(
         @NonNull final String argsJson,
         @NonNull final LoginXsollaWidget.OpenMode openMode,
@@ -2012,29 +2224,34 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
     ) {
         logDebug("LoginWithWidget: " + maskJson(argsJson));
 
+        final long generation = loginSessionKinds.getGeneration();
         final var future = new CompletableFuture<LoginResult>();
 
         CompletableFuture.runAsync(() -> {
-            final var maybeArgs = JsonHelper.parse(argsJson)
-                .flatMap(JsonHelper::parseLoginWidgetArgs)
-                .map(args -> args.withOpenMode(openMode));
-            if (maybeArgs.isPresent()) {
-                LoginXsollaWidget.start(activity, maybeArgs.get(), either ->
-                    future.complete(either.fold(
-                        // Error.
-                        err -> new LoginResult.Failure(err.toString()),
-                        // Success.
-                        result -> new LoginResult.Success(
-                            result.getToken(),
-                            result.getRefreshToken().orElse(null),
-                            result.getToken().getValue().getExpiryTime().orElse(ExpiryTime.now())
-                        )
-                    )
+            final var maybePasswordArgs = JsonHelper.parse(argsJson).flatMap(JsonHelper::parsePasswordSessionArgs);
+
+            if (maybePasswordArgs.isPresent() && loginSessionKinds.isPassword(maybePasswordArgs.get())) {
+                final var passwordArgs = maybePasswordArgs.get();
+
+                LoginXsollaPassword.restore(activity, passwordArgs, either -> either.voidFold(
+                    err -> {
+                        if (err != LoginXsollaPassword.SIGN_IN_REQUIRED) {
+                            future.complete(new LoginResult.Failure(err.toString()));
+                        } else if (openMode == LoginXsollaWidget.OpenMode.Silent) {
+                            loginSessionKinds.forget(passwordArgs);
+                            future.complete(new LoginResult.Failure(err.toString()));
+                        } else {
+                            logDebug("[" + logTag + "] No password session is saved any more, signing in through the widget");
+                            loginSessionKinds.forget(passwordArgs);
+                            CompletableFuture.runAsync(() ->
+                                signInWithWidget(argsJson, openMode, maybePasswordArgs, generation, future)
+                            );
+                        }
+                    },
+                    loginInfo -> future.complete(LoginResult.Success.of(loginInfo))
                 ));
             } else {
-                future.complete(new LoginResult.Failure(
-                    "No valid authentication configuration provided."
-                ));
+                signInWithWidget(argsJson, openMode, maybePasswordArgs, generation, future);
             }
         });
 
@@ -2052,6 +2269,44 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
                 failure -> callback.onError(failure.msg)
             ))
         );
+    }
+
+    /**
+     * Signs the user in through the widget opened in {@code openMode}, completing {@code future}.
+     * <p>
+     * A success records a widget session for the client of {@code maybePasswordArgs} and signs the user out of its
+     * password session, unless a {@code ClearToken} ran after {@code generation} began.
+     */
+    private void signInWithWidget(
+        @NonNull final String argsJson,
+        @NonNull final LoginXsollaWidget.OpenMode openMode,
+        @NonNull final Optional<LoginXsollaPassword.Args> maybePasswordArgs,
+        final long generation,
+        @NonNull final CompletableFuture<LoginResult> future
+    ) {
+        final var maybeArgs = JsonHelper.parse(argsJson)
+            .flatMap(JsonHelper::parseLoginWidgetArgs)
+            .map(args -> args.withOpenMode(openMode));
+
+        if (maybeArgs.isPresent()) {
+            LoginXsollaWidget.start(activity, maybeArgs.get(), either -> either.voidFold(
+                err -> future.complete(new LoginResult.Failure(err.toString())),
+                loginInfo -> {
+                    if (maybePasswordArgs.isPresent()
+                        && loginSessionKinds.record(maybePasswordArgs.get(), LoginSessionKinds.Kind.WIDGET, generation)
+                    ) {
+                        LoginXsollaPassword.signOut(activity, maybePasswordArgs.get(), signOut -> signOut.ifLeft(err ->
+                            logError("[LoginWithWidget] Failed to sign out of the password session: " + err)
+                        ));
+                    }
+                    future.complete(LoginResult.Success.of(loginInfo));
+                }
+            ));
+        } else {
+            future.complete(new LoginResult.Failure(
+                "No valid authentication configuration provided."
+            ));
+        }
     }
 
     /** Package-private for the add-on packages' bridges in this Java package. */
@@ -2072,6 +2327,21 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
         public enum PurchaseFailureReason {
             ProductUnavailable,
             PurchasingUnavailable
+        }
+
+        /**
+         * Why a password sign-in failed, for the {@code reason} key of its error JSON.
+         * <p>
+         * Each name must be exactly a value's name in the Unity side's {@code XsollaLoginPasswordErrorReason}; the Unity
+         * side reads any other name as {@code Other}.
+         */
+        public enum PasswordFailureReason {
+            Other,
+            WrongUsernameOrPassword,
+            AccountNotConfirmed,
+            CaptchaRequired,
+            AuthenticationDisabled,
+            AccountBanned
         }
 
         @NonNull
@@ -2298,13 +2568,68 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
          */
         @NonNull
         public static Optional<LoginXsollaWidget.Args> parseWidgetSessionArgs(@NonNull final JSONObject json) {
+            return parseSessionArgs(json, (loginUuid, oauthClientId) ->
+                new LoginXsollaWidget.Args(loginUuid, oauthClientId).withLogSettings(parseLogSettings(json))
+            );
+        }
+
+        /**
+         * The password session the configuration {@code json} names, read as {@link #parseWidgetSessionArgs} reads the
+         * widget session: from the settings alone, with the same log settings. Empty where either ID is missing or
+         * invalid.
+         */
+        @NonNull
+        public static Optional<LoginXsollaPassword.Args> parsePasswordSessionArgs(@NonNull final JSONObject json) {
+            return parseSessionArgs(json, (loginUuid, oauthClientId) ->
+                new LoginXsollaPassword.Args(loginUuid, oauthClientId).withLogSettings(parseLogSettings(json))
+            );
+        }
+
+        /**
+         * The session arguments {@code args} builds from the login project and the OAuth 2.0 client the settings of the
+         * configuration {@code json} name, or empty where either ID is missing or invalid.
+         */
+        @NonNull
+        private static <T> Optional<T> parseSessionArgs(
+            @NonNull final JSONObject json, @NonNull final BiFunction<LoginUuid, OAuth2ClientId, T> args
+        ) {
             return getChildObject(json, "settings").flatMap(settings ->
                 LoginUuid.parse(settings.optString("loginId", "")).asRight().flatMap(loginUuid ->
                     OAuth2ClientId.parse(settings.optInt("oauthClientId", 0)).asRight()
                         .filter(oauthClientId -> oauthClientId.toInteger() > 0)
-                        .map(oauthClientId -> new LoginXsollaWidget.Args(loginUuid, oauthClientId)
-                            .withLogSettings(parseLogSettings(json))
-                        )
+                        .map(oauthClientId -> args.apply(loginUuid, oauthClientId))
+                )
+            );
+        }
+
+        /**
+         * The session the login token JSON {@code loginInfoJson} of the Unity side carries, its expiry read from
+         * {@code expiresIn} where present. Empty where the JSON or its access token is invalid.
+         */
+        @NonNull
+        public static Optional<LoginInfo> parseLoginInfo(@NonNull final String loginInfoJson) {
+            return parse(loginInfoJson).flatMap(json -> Optional
+                .ofNullable(LoginResult.Success.parseJson(json, true))
+                .flatMap(loginResult -> TokenValue
+                    .of(loginResult.accessToken)
+                    .mapRight(authTokenValue -> new LoginInfo(
+                        AuthToken.of(authTokenValue.withCustomExpiryTime(
+                            ExpiryTime.ofDate(loginResult.accessTokenExpiryTime)
+                        )),
+                        TokenValue.of(loginResult.refreshToken)
+                            .mapRight(AuthRefreshToken::of)
+                            .getRightOr((AuthRefreshToken) null)
+                    ))
+                    .fold(
+                        err -> {
+                            logError(String.format(Locale.getDefault(),
+                                "[RefreshToken] Failed to parse the login token:\n%s",
+                                err
+                            ));
+                            return Optional.<LoginInfo>empty();
+                        },
+                        Optional::of
+                    )
                 )
             );
         }
@@ -3078,6 +3403,58 @@ public final class XsollaStoreClientNativeAndroid implements PurchasesUpdatedLis
 
             private NativeValidateResult(@NonNull final String purchaseToken) {
                 this.purchaseToken = purchaseToken;
+            }
+        }
+
+        /**
+         * The reason a password sign-in failed, as the Unity side's {@code XsollaLoginPasswordErrorReason} names it:
+         * {@link LoginXsollaPassword}'s errors an app can act on, and {@code Other} for any other error.
+         */
+        @NonNull
+        public static PasswordFailureReason passwordFailureReasonOf(@NonNull final Error error) {
+            if (error == LoginXsollaPassword.WRONG_USERNAME_OR_PASSWORD) {
+                return PasswordFailureReason.WrongUsernameOrPassword;
+            } else if (error == LoginXsollaPassword.ACCOUNT_NOT_CONFIRMED) {
+                return PasswordFailureReason.AccountNotConfirmed;
+            } else if (error == LoginXsollaPassword.ACCOUNT_BANNED) {
+                return PasswordFailureReason.AccountBanned;
+            } else if (error == LoginXsollaPassword.CAPTCHA_REQUIRED) {
+                return PasswordFailureReason.CaptchaRequired;
+            } else if (error == LoginXsollaPassword.AUTHENTICATION_DISABLED) {
+                return PasswordFailureReason.AuthenticationDisabled;
+            } else {
+                return PasswordFailureReason.Other;
+            }
+        }
+
+        /**
+         * Encodes a failed password sign-in for the Unity side, with the error as the message and its reason.
+         */
+        @NonNull
+        public static String passwordErrorToJson(@NonNull final Error error) {
+            return createPasswordErrorJson(error.toString(), passwordFailureReasonOf(error));
+        }
+
+        /**
+         * Encodes a password sign-in failure as the {@code message}/{@code reason} JSON the Unity side parses.
+         * <p>
+         * The message is free text, so it is escaped; the fallback strips quotes and backslashes so the reason still
+         * survives.
+         */
+        @NonNull
+        public static String createPasswordErrorJson(
+            @NonNull final String message, @NonNull final PasswordFailureReason reason
+        ) {
+            try {
+                return new JSONObject()
+                    .put("message", message)
+                    .put("reason", reason.name())
+                    .toString();
+            } catch (JSONException e) {
+                return String.format(Locale.ROOT,
+                    "{\"message\":\"%s\",\"reason\":\"%s\"}",
+                    message.replace("\"", "").replace("\\", ""), reason.name()
+                );
             }
         }
 

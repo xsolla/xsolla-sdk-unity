@@ -1,3 +1,21 @@
+## [3.1.28] - 2026-12-15
+
+### Added
+
+- Win/Mac/WebGL: email + password sign-in with `XsollaLoginClient.LoginWithPassword`, `Register`, `ResetPassword` and `ResendConfirmationLink` (also in C++, failures carry an `XsollaLoginPasswordError` reason), sign-in and registration need an OAuth 2.0 client ID
+- Android: email + password sign-in with `XsollaLoginClient.LoginWithPassword` (`Register`, `ResetPassword` and `ResendConfirmationLink` complete with an error for now)
+- iOS: email + password sign-in with `XsollaLoginClient.LoginWithPassword`, `Register`, `ResetPassword` and `ResendConfirmationLink`, failures carry an `XsollaLoginPasswordError` reason
+
+### Changed
+
+- Android: updated SDK to `3.1.11` (email + password sign-in for Xsolla Login, sturdier session refresh, Pay Station close button when Custom Tabs falls back to WebView)
+- iOS: updated SDK to `3.16.0` (fuller privacy manifest, a purchase left unpaid in Pay Station fails as cancelled instead of invalid)
+
+### Fixed
+
+- C++: login callbacks no longer crash when they return a token or an error
+- C#, C++: requests that finish at the same time no longer crash the SDK
+
 ## [3.1.27] - 2026-12-10
 
 ### Changed

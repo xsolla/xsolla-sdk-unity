@@ -1,51 +1,69 @@
 //
 //  XsollaLoginNativeIOS.mm
-//  Unity bridge to sign-in: Xsolla Login widget and social sign-in.
+//  Unity bridge to Xsolla Login sign-in: the Login widget, social, and email and password.
 //
-//  Builds against either iOS framework set. The public Swift package (the default) has XMLoginManager in
-//  XsollaMobileSDK and takes SKPaymentSettings. The local set some add-on packages bring has it in
-//  XsollaLoginSDK and takes XMLoginSettings, which adds the keychain access group and the ID token.
+//  XMLoginManager is in XsollaMobileSDK and takes SKPaymentSettings, in the public Swift package and in the local
+//  framework set some add-on packages bring. The email and password calls are looked up at run time: frameworks
+//  without them answer an error instead of failing to link.
 //
 
 #import <Foundation/Foundation.h>
+#import <objc/message.h>
 #import <XsollaMobileSDK/XsollaMobileSDK-Swift.h>
-#if __has_include(<XsollaLoginSDK/XsollaLoginSDK-Swift.h>)
-#import <XsollaLoginSDK/XsollaLoginSDK-Swift.h>
-#define XSOLLA_LOGIN_SDK 1
-typedef XMLoginSettings XsollaBridgeLoginSettings;
-#else
-#define XSOLLA_LOGIN_SDK 0
-typedef SKPaymentSettings XsollaBridgeLoginSettings;
-#endif
 
 typedef void (*XsollaUnityBridgeJsonCallbackDelegate)(int64_t callbackData, const char *jsonResult, const char *error);
 
 // XsollaStoreClientNativeIOS.mm (the core package's bridge). Declared here rather than in a shared header: the
 // packages end up in different folders of the Xcode project.
+NSDictionary* XsollaJsonDictionaryFromCString(const char* jsonCStr);
 SKLogLevel XsollaParseLogLevelFromCString(const char* jsonCStr);
 void XsollaUnityLogWithOverride(SKLogLevel currentLevel, SKLogLevel level, NSString *format, ...);
 SKPaymentSettings* _JsonToPaymentSettingsWithLogLevel(const char* jsonCStr, SKLogLevel currentLogLevel);
 
-#if XSOLLA_LOGIN_SDK
-// Login settings: the Login project, OAuth client and presentation come from the payment settings.
-static XsollaBridgeLoginSettings* _JsonToLoginSettingsWithLogLevel(const char* jsonCStr, SKLogLevel currentLogLevel) {
-    SKPaymentSettings* paymentSettings = _JsonToPaymentSettingsWithLogLevel(jsonCStr, currentLogLevel);
-    if (paymentSettings == nil) {
-        return nil;
-    }
-    return [[XMLoginSettings alloc] initWithPaymentSettings:paymentSettings];
-}
-
-// Exported for other native bridges, which add their own settings on top.
-XMLoginSettings* _JsonToLoginSettings(const char* jsonCStr) {
-    return _JsonToLoginSettingsWithLogLevel(jsonCStr, XsollaParseLogLevelFromCString(jsonCStr));
-}
-#else
-// The public package signs in with the payment settings themselves.
-static XsollaBridgeLoginSettings* _JsonToLoginSettingsWithLogLevel(const char* jsonCStr, SKLogLevel currentLogLevel) {
+static SKPaymentSettings* _JsonToLoginSettingsWithLogLevel(const char* jsonCStr, SKLogLevel currentLogLevel) {
     return _JsonToPaymentSettingsWithLogLevel(jsonCStr, currentLogLevel);
 }
-#endif
+
+typedef void (^XsollaBridgeTokenCompletion)(XMAccessTokenInfo* _Nullable token, NSError* _Nullable error);
+typedef void (^XsollaBridgeErrorCompletion)(NSError* _Nullable error);
+
+// Domain of the native XMLoginPasswordError, whose code is the reason.
+static NSString* const kXsollaLoginPasswordErrorDomain = @"com.xsolla.login.password.error";
+
+static const char* kXsollaPasswordLoginUnavailable = "{\"message\":\"Email and password Xsolla Login needs a newer Xsolla Mobile SDK for iOS\",\"reason\":\"Other\"}";
+
+// The error JSON the C# XsollaLoginClientHelpers.JsonToPasswordError reads: the message, and the reason by the name of
+// the C# XsollaLoginPasswordErrorReason value.
+static NSString* XsollaPasswordErrorJson(NSError* error) {
+    NSString* reason = @"Other";
+    if ([error.domain isEqualToString:kXsollaLoginPasswordErrorDomain]) {
+        switch (error.code) {
+            case 1: reason = @"WrongUsernameOrPassword"; break;
+            case 2: reason = @"AccountNotConfirmed"; break;
+            case 3: reason = @"CaptchaRequired"; break;
+            case 4: reason = @"AuthenticationDisabled"; break;
+            case 5: reason = @"AccountBanned"; break;
+            default: break;
+        }
+    }
+    NSString* message = error.localizedDescription ?: @"Unknown error";
+    NSData* data = [NSJSONSerialization dataWithJSONObject:@{ @"message": message, @"reason": reason } options:0 error:nil];
+    return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{\"message\":\"Unknown error\",\"reason\":\"Other\"}";
+}
+
+static NSString* XsollaStringOrEmpty(const char* cStr) {
+    return cStr ? [NSString stringWithUTF8String:cStr] : @"";
+}
+
+// The password call of the native SDK, or NULL if the linked framework has none.
+static SEL XsollaPasswordSelector(NSString* name) {
+    SEL selector = NSSelectorFromString(name);
+    return [[XMLoginManager shared] respondsToSelector:selector] ? selector : NULL;
+}
+
+static void XsollaCompletePasswordError(XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData, NSError* error) {
+    callback(callbackData, NULL, [XsollaPasswordErrorJson(error) UTF8String]);
+}
 
 extern "C"
 {
@@ -53,7 +71,7 @@ extern "C"
         SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
         XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeLoginWidget %s", settingsJson);
         
-        XsollaBridgeLoginSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
+        SKPaymentSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
         if (settings == nil) {
             callback(callbackData, NULL, "Invalid settings");
             return;
@@ -69,7 +87,7 @@ extern "C"
         SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
         XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeLoginWithSocialAccount with provider %s and access token %s, %s", providerCStr, accessTokenCStr, settingsJson);
         
-        XsollaBridgeLoginSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
+        SKPaymentSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
         if (settings == nil) {
             callback(callbackData, NULL, "Invalid settings");
             return;
@@ -105,7 +123,7 @@ extern "C"
         SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
         XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeClearToken");
 
-        XsollaBridgeLoginSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
+        SKPaymentSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
         if (settings == nil) {
             callback(callbackData, NULL, "Invalid settings");
             return;
@@ -119,7 +137,7 @@ extern "C"
         SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
         XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeRefreshToken");
         
-        XsollaBridgeLoginSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
+        SKPaymentSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
         if (settings == nil) {
             callback(callbackData, NULL, "Invalid settings");
             return;
@@ -129,11 +147,7 @@ extern "C"
         NSString* refreshToken = [NSString stringWithUTF8String:refreshTokenCStr];
         NSDate* expiresIn = [NSDate dateWithTimeIntervalSinceNow:expirationTime];
 
-#if XSOLLA_LOGIN_SDK
-        XMAccessTokenInfo* tokenInfo = [[XMAccessTokenInfo alloc] initWithAccessToken:token expiresIn:expiresIn refreshToken:refreshToken tokenType:@"bearer" idToken:nil];
-#else
         XMAccessTokenInfo* tokenInfo = [[XMAccessTokenInfo alloc] initWithAccessToken:token expiresIn:expiresIn refreshToken:refreshToken tokenType:@"bearer"];
-#endif
 
         [[XMLoginManager shared] refreshWidgetAuthToken:tokenInfo settings:settings completion:^(XMAccessTokenInfo * _Nullable token, NSError * _Nullable error) {
             NSString* result = [token toJsonString];
@@ -145,7 +159,7 @@ extern "C"
         SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
         XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeLoadWidgetAuthToken");
 
-        XsollaBridgeLoginSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
+        SKPaymentSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
         if (settings == nil) {
             callback(callbackData, NULL, "Invalid settings");
             return;
@@ -155,5 +169,132 @@ extern "C"
             NSString* result = [token toJsonString];
             callback(callbackData, result ? [result UTF8String] : NULL, result ? NULL : (error ? [error.description UTF8String] : "failed to parse token"));
         }];
+    }
+
+    // MARK: - Email and password
+
+    void _XsollaUnityBridgeLoginWithPassword(const char* settingsJson, const char* usernameCStr, const char* passwordCStr, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
+        SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
+        XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeLoginWithPassword");
+
+        SEL selector = XsollaPasswordSelector(@"authWithPasswordWithSettings:username:password:completion:");
+        if (selector == NULL) {
+            callback(callbackData, NULL, kXsollaPasswordLoginUnavailable);
+            return;
+        }
+        SKPaymentSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
+        if (settings == nil) {
+            callback(callbackData, NULL, "Invalid settings");
+            return;
+        }
+
+        XsollaBridgeTokenCompletion completion = ^(XMAccessTokenInfo* _Nullable token, NSError* _Nullable error) {
+            NSString* result = [token toJsonString];
+            if (result) {
+                callback(callbackData, [result UTF8String], NULL);
+            } else {
+                XsollaCompletePasswordError(callback, callbackData, error ?: [NSError errorWithDomain:kXsollaLoginPasswordErrorDomain code:0 userInfo:@{ NSLocalizedDescriptionKey: @"failed to parse token" }]);
+            }
+        };
+        ((void (*)(id, SEL, SKPaymentSettings*, NSString*, NSString*, XsollaBridgeTokenCompletion))objc_msgSend)(
+            [XMLoginManager shared], selector, settings, XsollaStringOrEmpty(usernameCStr), XsollaStringOrEmpty(passwordCStr), completion);
+    }
+
+    // argsJson: the C# XsollaLoginClientRegisterArgs, {"acceptConsent": bool, "promoEmailAgreement": bool,
+    // "redirectUri": string}, each left out when not set.
+    void _XsollaUnityBridgeRegister(const char* settingsJson, const char* usernameCStr, const char* passwordCStr, const char* emailCStr, const char* argsJson, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
+        SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
+        XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeRegister");
+
+        SEL selector = XsollaPasswordSelector(@"registerWithSettings:username:password:email:options:completion:");
+        Class optionsClass = NSClassFromString(@"XMLoginRegistrationOptions");
+        if (selector == NULL || optionsClass == Nil) {
+            callback(callbackData, NULL, kXsollaPasswordLoginUnavailable);
+            return;
+        }
+        SKPaymentSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
+        if (settings == nil) {
+            callback(callbackData, NULL, "Invalid settings");
+            return;
+        }
+
+        id options = [[optionsClass alloc] init];
+        NSDictionary* args = argsJson ? XsollaJsonDictionaryFromCString(argsJson) : nil;
+        id acceptConsent = args[@"acceptConsent"];
+        if ([acceptConsent isKindOfClass:[NSNumber class]]) {
+            [options setValue:acceptConsent forKey:@"acceptConsent"];
+        }
+        id promoEmailAgreement = args[@"promoEmailAgreement"];
+        if ([promoEmailAgreement isKindOfClass:[NSNumber class]]) {
+            [options setValue:promoEmailAgreement forKey:@"promoEmailAgreement"];
+        }
+        id redirectUri = args[@"redirectUri"];
+        if ([redirectUri isKindOfClass:[NSString class]] && [redirectUri length] > 0) {
+            [options setValue:redirectUri forKey:@"redirectUrl"];
+        }
+
+        // A token comes back when the Login project signs new users in right away; the SDK caches it, so
+        // LoginSilently restores that session.
+        XsollaBridgeTokenCompletion completion = ^(XMAccessTokenInfo* _Nullable token, NSError* _Nullable error) {
+            if (error) {
+                XsollaCompletePasswordError(callback, callbackData, error);
+            } else {
+                callback(callbackData, "{}", NULL);
+            }
+        };
+        ((void (*)(id, SEL, SKPaymentSettings*, NSString*, NSString*, NSString*, id, XsollaBridgeTokenCompletion))objc_msgSend)(
+            [XMLoginManager shared], selector, settings, XsollaStringOrEmpty(usernameCStr), XsollaStringOrEmpty(passwordCStr), XsollaStringOrEmpty(emailCStr), options, completion);
+    }
+
+    void _XsollaUnityBridgeResetPassword(const char* settingsJson, const char* usernameCStr, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
+        SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
+        XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeResetPassword");
+
+        SEL selector = XsollaPasswordSelector(@"resetPasswordWithSettings:username:redirectUrl:completion:");
+        if (selector == NULL) {
+            callback(callbackData, NULL, kXsollaPasswordLoginUnavailable);
+            return;
+        }
+        SKPaymentSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
+        if (settings == nil) {
+            callback(callbackData, NULL, "Invalid settings");
+            return;
+        }
+
+        XsollaBridgeErrorCompletion completion = ^(NSError* _Nullable error) {
+            if (error) {
+                XsollaCompletePasswordError(callback, callbackData, error);
+            } else {
+                callback(callbackData, "{}", NULL);
+            }
+        };
+        ((void (*)(id, SEL, SKPaymentSettings*, NSString*, NSString*, XsollaBridgeErrorCompletion))objc_msgSend)(
+            [XMLoginManager shared], selector, settings, XsollaStringOrEmpty(usernameCStr), nil, completion);
+    }
+
+    void _XsollaUnityBridgeResendConfirmationLink(const char* settingsJson, const char* usernameCStr, XsollaUnityBridgeJsonCallbackDelegate callback, int64_t callbackData) {
+        SKLogLevel logLevel = XsollaParseLogLevelFromCString(settingsJson);
+        XsollaUnityLogWithOverride(logLevel, SKLogLevelVerbose, @"_XsollaUnityBridgeResendConfirmationLink");
+
+        SEL selector = XsollaPasswordSelector(@"resendConfirmationLinkWithSettings:username:redirectUrl:completion:");
+        if (selector == NULL) {
+            callback(callbackData, NULL, kXsollaPasswordLoginUnavailable);
+            return;
+        }
+        SKPaymentSettings* settings = _JsonToLoginSettingsWithLogLevel(settingsJson, logLevel);
+        if (settings == nil) {
+            callback(callbackData, NULL, "Invalid settings");
+            return;
+        }
+
+        XsollaBridgeErrorCompletion completion = ^(NSError* _Nullable error) {
+            if (error) {
+                XsollaCompletePasswordError(callback, callbackData, error);
+            } else {
+                callback(callbackData, "{}", NULL);
+            }
+        };
+        ((void (*)(id, SEL, SKPaymentSettings*, NSString*, NSString*, XsollaBridgeErrorCompletion))objc_msgSend)(
+            [XMLoginManager shared], selector, settings, XsollaStringOrEmpty(usernameCStr), nil, completion);
     }
 }

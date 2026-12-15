@@ -1,6 +1,8 @@
 ﻿#if UNITY_IOS || UNITY_EDITOR
 using System;
 using System.Runtime.InteropServices;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Xsolla.SDK.Common;
 using Xsolla.SDK.Utils;
 
@@ -9,6 +11,102 @@ namespace Xsolla.SDK.Login
     internal class XsollaLoginClientImplIOS : IXsollaLoginClient
     {
         private const string Tag = "XsollaLoginClientImplIOS";
+
+        [DllImport("__Internal")]
+        private static extern void _XsollaUnityBridgeLoginWithPassword(string configJson, string username, string password, XsollaClientBridgeHelpersIOS.XsollaUnityBridgeJsonCallbackDelegate callback, Int64 callbackData);
+
+        public void LoginWithPassword(XsollaClientConfiguration configuration, string username, string password, LoginResultFunc onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            XsollaLogger.Debug(Tag, $"{nameof(LoginWithPassword)}: {configuration}");
+
+            RunOnStartThread.Create();
+
+            _XsollaUnityBridgeLoginWithPassword(
+                configJson: XsollaClientHelpers.ConfigurationToJson(configuration),
+                username: username ?? string.Empty,
+                password: password ?? string.Empty,
+                callback: XsollaClientBridgeHelpersIOS.OnXsollaUnityBridgeJsonCallback,
+                callbackData: XsollaClientBridgeHelpersIOS.CreateCallbackData(nameof(LoginWithPassword),
+                    onSuccess: json => onSuccess?.Invoke(XsollaLoginClientHelpers.JsonToLoginTokenInfo(json)),
+                    onError: error => onError?.Invoke(XsollaLoginClientHelpers.JsonToPasswordError(error))
+                )
+            );
+        }
+
+        [DllImport("__Internal")]
+        private static extern void _XsollaUnityBridgeRegister(string configJson, string username, string password, string email, string argsJson, XsollaClientBridgeHelpersIOS.XsollaUnityBridgeJsonCallbackDelegate callback, Int64 callbackData);
+
+        public void Register(XsollaClientConfiguration configuration, string username, string password, string email, XsollaLoginClientRegisterArgs args, Action onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            XsollaLogger.Debug(Tag, $"{nameof(Register)}: {configuration}");
+
+            RunOnStartThread.Create();
+
+            _XsollaUnityBridgeRegister(
+                configJson: XsollaClientHelpers.ConfigurationToJson(configuration),
+                username: username ?? string.Empty,
+                password: password ?? string.Empty,
+                email: email ?? string.Empty,
+                argsJson: RegisterArgsToJson(args),
+                callback: XsollaClientBridgeHelpersIOS.OnXsollaUnityBridgeJsonCallback,
+                callbackData: XsollaClientBridgeHelpersIOS.CreateCallbackData(nameof(Register),
+                    onSuccess: _ => onSuccess?.Invoke(),
+                    onError: error => onError?.Invoke(XsollaLoginClientHelpers.JsonToPasswordError(error))
+                )
+            );
+        }
+
+        [DllImport("__Internal")]
+        private static extern void _XsollaUnityBridgeResetPassword(string configJson, string username, XsollaClientBridgeHelpersIOS.XsollaUnityBridgeJsonCallbackDelegate callback, Int64 callbackData);
+
+        public void ResetPassword(XsollaClientConfiguration configuration, string email, Action onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            XsollaLogger.Debug(Tag, $"{nameof(ResetPassword)}: {configuration}");
+
+            RunOnStartThread.Create();
+
+            _XsollaUnityBridgeResetPassword(
+                configJson: XsollaClientHelpers.ConfigurationToJson(configuration),
+                username: email ?? string.Empty,
+                callback: XsollaClientBridgeHelpersIOS.OnXsollaUnityBridgeJsonCallback,
+                callbackData: XsollaClientBridgeHelpersIOS.CreateCallbackData(nameof(ResetPassword),
+                    onSuccess: _ => onSuccess?.Invoke(),
+                    onError: error => onError?.Invoke(XsollaLoginClientHelpers.JsonToPasswordError(error))
+                )
+            );
+        }
+
+        [DllImport("__Internal")]
+        private static extern void _XsollaUnityBridgeResendConfirmationLink(string configJson, string username, XsollaClientBridgeHelpersIOS.XsollaUnityBridgeJsonCallbackDelegate callback, Int64 callbackData);
+
+        public void ResendConfirmationLink(XsollaClientConfiguration configuration, string username, Action onSuccess, Action<XsollaLoginPasswordError> onError)
+        {
+            XsollaLogger.Debug(Tag, $"{nameof(ResendConfirmationLink)}: {configuration}");
+
+            RunOnStartThread.Create();
+
+            _XsollaUnityBridgeResendConfirmationLink(
+                configJson: XsollaClientHelpers.ConfigurationToJson(configuration),
+                username: username ?? string.Empty,
+                callback: XsollaClientBridgeHelpersIOS.OnXsollaUnityBridgeJsonCallback,
+                callbackData: XsollaClientBridgeHelpersIOS.CreateCallbackData(nameof(ResendConfirmationLink),
+                    onSuccess: _ => onSuccess?.Invoke(),
+                    onError: error => onError?.Invoke(XsollaLoginClientHelpers.JsonToPasswordError(error))
+                )
+            );
+        }
+
+        /// <summary>
+        /// The register options for the native bridge: only the ones that are set.
+        /// </summary>
+        internal static string RegisterArgsToJson(XsollaLoginClientRegisterArgs args)
+        {
+            var json = new JObject();
+            if (args?.acceptConsent != null) json["acceptConsent"] = args.acceptConsent.Value;
+            if (args?.promoEmailAgreement != null) json["promoEmailAgreement"] = args.promoEmailAgreement.Value;
+            if (!string.IsNullOrEmpty(args?.redirectUri)) json["redirectUri"] = args.redirectUri;
+            return json.ToString(Formatting.None);
+        }
         
         [DllImport("__Internal")]
         private static extern void _XsollaUnityBridgeLoginWidget(string configJson, XsollaClientBridgeHelpersIOS.XsollaUnityBridgeJsonCallbackDelegate callback, Int64 callbackData);

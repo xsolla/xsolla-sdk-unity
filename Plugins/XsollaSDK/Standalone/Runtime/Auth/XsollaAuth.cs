@@ -18,6 +18,170 @@ namespace Xsolla.Auth
         }
 
         /// <summary>
+        /// Authenticates the user by the username or email and password (OAuth 2.0 only).
+        /// </summary>
+        /// <remarks>[More about the use cases](https://developers.xsolla.com/sdk/unity/authentication/classic-auth/).</remarks>
+        /// <param name="username">Username or email address.</param>
+        /// <param name="password">User password.</param>
+        /// <param name="onSuccess">Called after successful user authentication. The token is saved.</param>
+        /// <param name="onError">Called after the request resulted with an error.</param>
+        /// <param name="redirectUri">URI to redirect the user to after account confirmation, successful authentication, two-factor authentication configuration, or password reset confirmation.
+        ///     Must be identical to the OAuth 2.0 redirect URIs specified in Publisher Account.
+        ///     Required if there are several URIs.</param>
+        public static void SignIn(XsollaSettings settings, string username, string password, Action onSuccess, Action<Error> onError, string redirectUri = null)
+        {
+            if (!RequireOAuthClientId(settings, nameof(SignIn), onError))
+                return;
+
+            var url = new UrlBuilder(BASE_URL + "/oauth2/login/token")
+                .AddClientId(settings.OAuthClientId)
+                .AddRedirectUri(RedirectUrlHelper.GetRedirectUrl(settings, redirectUri))
+                .AddScope(GetScope())
+                .Build();
+
+            var requestData = new SignInRequest
+            {
+                username = username,
+                password = password
+            };
+
+            WebRequestHelper.Instance.PostRequest<TokenResponse, SignInRequest>(
+                SdkType.Login,
+                url,
+                requestData,
+                onComplete: response =>
+                {
+                    settings.XsollaToken.Create(response.access_token, response.refresh_token, response.expires_in, isBasedOnDeviceId: false);
+                    onSuccess?.Invoke();
+                },
+                onError,
+                ErrorGroup.LoginErrors);
+        }
+
+        /// <summary>
+        /// Creates a new user account and sends a sign-up confirmation email to the specified email address (OAuth 2.0 only).
+        /// To complete registration, the user follows the link from the email, then signs in with <see cref="SignIn"/>.
+        /// </summary>
+        /// <remarks>[More about the use cases](https://developers.xsolla.com/sdk/unity/authentication/classic-auth/).</remarks>
+        /// <param name="username">Username.</param>
+        /// <param name="password">User password.</param>
+        /// <param name="email">User email address.</param>
+        /// <param name="onSuccess">Called after successful user registration.</param>
+        /// <param name="onError">Called after the request resulted with an error.</param>
+        /// <param name="redirectUri">URI to redirect the user to after account confirmation. Must be identical to the OAuth 2.0 redirect URIs specified in Publisher Account.</param>
+        /// <param name="state">Value used for additional user verification on backend. Must be at least 8 symbols long. A random per-request value is generated when omitted.</param>
+        /// <param name="locale">Localization of the email the user receives, for example `en_XX` (default) or `de_DE`.</param>
+        /// <param name="acceptConsent">Whether the user gave consent to processing of their personal data.</param>
+        /// <param name="promoEmailAgreement">User consent to receive the newsletter.</param>
+        /// <param name="fields">Parameters used for extended registration form. To use this feature, contact your Account Manager.</param>
+        public static void Register(XsollaSettings settings, string username, string password, string email, Action onSuccess, Action<Error> onError, string redirectUri = null, string state = null, string locale = null, bool? acceptConsent = null, bool? promoEmailAgreement = null, List<string> fields = null)
+        {
+            if (!RequireOAuthClientId(settings, nameof(Register), onError))
+                return;
+
+            var url = new UrlBuilder(BASE_URL + "/oauth2/user")
+                .AddClientId(settings.OAuthClientId)
+                .AddRedirectUri(RedirectUrlHelper.GetRedirectUrl(settings, redirectUri))
+                .AddState(GetState(state))
+                .AddLocale(locale)
+                .AddResponseType(GetResponseType())
+                .Build();
+
+            var requestData = new RegisterRequest
+            {
+                username = username,
+                password = password,
+                email = email,
+                accept_consent = acceptConsent,
+                fields = fields,
+                promo_email_agreement = promoEmailAgreement == true ? 1 : 0
+            };
+
+            WebRequestHelper.Instance.PostRequest(
+                SdkType.Login,
+                url,
+                requestData,
+                onSuccess,
+                onError,
+                ErrorGroup.RegistrationErrors);
+        }
+
+        /// <summary>
+        /// Sends the user an email with a link to reset the password.
+        /// </summary>
+        /// <remarks>[More about the use cases](https://developers.xsolla.com/sdk/unity/authentication/classic-auth/).</remarks>
+        /// <param name="email">User email address.</param>
+        /// <param name="onSuccess">Called after the password reset email was sent.</param>
+        /// <param name="onError">Called after the request resulted with an error.</param>
+        /// <param name="redirectUri">URI to redirect the user to after password reset confirmation. Must be identical to the redirect URIs specified in Publisher Account.</param>
+        /// <param name="locale">Localization of the email the user receives, for example `en_XX` (default) or `de_DE`.</param>
+        public static void ResetPassword(XsollaSettings settings, string email, Action onSuccess, Action<Error> onError, string redirectUri = null, string locale = null)
+        {
+            var url = new UrlBuilder(BASE_URL + "/password/reset/request")
+                .AddProjectId(settings.LoginId)
+                .AddParam("login_url", RedirectUrlHelper.GetRedirectUrl(settings, redirectUri))
+                .AddLocale(locale)
+                .Build();
+
+            var requestData = new ResetPasswordRequest
+            {
+                username = email
+            };
+
+            WebRequestHelper.Instance.PostRequest(
+                SdkType.Login,
+                url,
+                requestData,
+                onSuccess,
+                onError,
+                ErrorGroup.ResetPasswordErrors);
+        }
+
+        /// <summary>
+        /// Resends the sign-up confirmation email (OAuth 2.0 only). To complete registration, the user follows the link from the email.
+        /// </summary>
+        /// <remarks>[More about the use cases](https://developers.xsolla.com/sdk/unity/authentication/classic-auth/).</remarks>
+        /// <param name="username">Username or user email address.</param>
+        /// <param name="onSuccess">Called after the confirmation email was sent.</param>
+        /// <param name="onError">Called after the request resulted with an error.</param>
+        /// <param name="redirectUri">URI to redirect the user to after account confirmation. Must be identical to the OAuth 2.0 redirect URIs specified in Publisher Account.</param>
+        /// <param name="state">Value used for additional user verification on backend. Must be at least 8 symbols long. A random per-request value is generated when omitted.</param>
+        /// <param name="locale">Localization of the email the user receives, for example `en_XX` (default) or `de_DE`.</param>
+        public static void ResendConfirmationLink(XsollaSettings settings, string username, Action onSuccess, Action<Error> onError, string redirectUri = null, string state = null, string locale = null)
+        {
+            if (!RequireOAuthClientId(settings, nameof(ResendConfirmationLink), onError))
+                return;
+
+            var url = new UrlBuilder(BASE_URL + "/oauth2/user/resend_confirmation_link")
+                .AddClientId(settings.OAuthClientId)
+                .AddState(GetState(state))
+                .AddRedirectUri(RedirectUrlHelper.GetRedirectUrl(settings, redirectUri))
+                .AddLocale(locale)
+                .Build();
+
+            var requestData = new ResendConfirmationLinkRequest
+            {
+                username = username
+            };
+
+            WebRequestHelper.Instance.PostRequest(
+                SdkType.Login,
+                url,
+                requestData,
+                onSuccess,
+                onError);
+        }
+
+        private static bool RequireOAuthClientId(XsollaSettings settings, string method, Action<Error> onError)
+        {
+            if (settings.HasOAuthClientId)
+                return true;
+
+            onError?.Invoke(new Error(ErrorType.InvalidData, errorMessage: $"{method} requires an OAuth 2.0 client ID in the configuration"));
+
+            return false;
+        }
+
         /// <summary>
         /// Authenticates the user with the access token using social network credentials.
         /// </summary>
@@ -33,7 +197,7 @@ namespace Xsolla.Auth
         /// <param name="state">Value used for additional user verification on backend. Must be at least 8 symbols long. A random per-request value is generated when omitted. Required for OAuth 2.0.</param>
         public static void AuthWithSocialNetworkAccessToken(XsollaSettings settings, string accessToken, string accessTokenSecret, string openId, string provider, Action onSuccess, Action<Error> onError, string redirectUri = null, string state = null)
         {
-            if (settings.OAuthClientId != -1 && settings.OAuthClientId != 0) {
+            if (settings.HasOAuthClientId) {
                 ExchangeSocialTokenForOAuth2(settings, provider, accessToken, accessTokenSecret, openId, isBasedOnDeviceId: false, onSuccess, onError, redirectUri, state);
             } else {
                 var url = new UrlBuilder(BASE_URL + $"/social/{provider}/login_with_token")
@@ -243,7 +407,7 @@ namespace Xsolla.Auth
                 device_id = deviceInfo.GetSafeDeviceId()
             };
 
-            if (settings.OAuthClientId != -1 && settings.OAuthClientId != 0) {
+            if (settings.HasOAuthClientId) {
                 var pkce = Pkce.Generate();
                 var resolvedState = GetState(state);
 
@@ -398,7 +562,7 @@ namespace Xsolla.Auth
                 return;
             }
 
-            if (settings.OAuthClientId <= 0) {
+            if (!settings.HasOAuthClientId) {
                 onError?.Invoke(new Error(ErrorType.InvalidToken, errorMessage: "Cannot refresh token without a valid OAuth2 client ID"));
 
                 return;
@@ -496,7 +660,7 @@ namespace Xsolla.Auth
         /// <param name="onError">Called after the request resulted with an error.</param>
         internal static void RefreshViaSocialClaimsDecay(XsollaSettings settings, string provider, string socialAccessToken, Action onSuccess, Action<Error> onError)
         {
-            if (settings.OAuthClientId <= 0) {
+            if (!settings.HasOAuthClientId) {
                 var error = new Error(ErrorType.InvalidToken, errorMessage: "Cannot refresh via social claims decay without a valid OAuth2 client ID");
                 XDebug.LogError(settings, $"XsollaAuth.RefreshViaSocialClaimsDecay: aborting (provider={provider}); {error}");
                 onError?.Invoke(error);

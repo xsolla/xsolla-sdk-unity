@@ -15,12 +15,15 @@ namespace Xsolla.SDK.Editor
     /// Puts the native iOS SDK into the Xcode project, in one of two ways:
     /// <list type="bullet">
     /// <item><b>Swift package</b>, the default: <c>XsollaMobileSDK</c> from <see cref="PackageUrl"/> at <see cref="PackageVersion"/>.
-    /// The core package always ships this way.</item>
-    /// <item><b>Local frameworks</b>: when an installed package carries <c>XsollaMobileSDK.xcframework</c> in a
-    /// <c>Plugins/.../iOS/libs~</c> folder (an add-on package built on an iOS SDK build the Swift package doesn't
-    /// have yet), every Xsolla framework is embedded from those copies instead. They are
-    /// built against each other's exact builds, so they ship as one set and never mix with the Swift package.</item>
+    /// Every release ships this way.</item>
+    /// <item><b>Local core</b>, for development builds only: when an installed package carries
+    /// <c>XsollaMobileSDK.xcframework</c> in a <c>Plugins/.../iOS/libs~</c> folder (an iOS SDK build the Swift package
+    /// doesn't have yet), that copy is embedded in place of the Swift package. Releases never carry it.</item>
     /// </list>
+    /// Add-on packages carry their own frameworks in their <c>libs~</c> folders and embed them with
+    /// <see cref="AddNativeSDK"/> from their own post-process, next to the core either way. Each is built on a
+    /// released native iOS SDK and works with that version or later, which the package's editor check holds against
+    /// <see cref="PackageVersion"/>.
     /// <c>libs~</c> is a folder Unity does not import, so the plugin importer never adds a second copy. Each XCFramework
     /// has device and simulator slices, so device and simulator builds both link.
     /// </summary>
@@ -28,14 +31,11 @@ namespace Xsolla.SDK.Editor
     {
         // Scripts/pack-upm.py check reads these: keep them plain string constants.
         const string PackageUrl = "https://github.com/xsolla/xsolla-sdk-ios";
-        const string PackageVersion = "3.15.0";
+        const string PackageVersion = "3.16.0";
         const string PackageProduct = "XsollaMobileSDK";
 
-        /// <summary>The core of the local set; its presence switches the build to local frameworks.</summary>
+        /// <summary>The local core copy of a development build; its presence replaces the Swift package.</summary>
         const string LocalCoreProduct = "XsollaMobileSDK";
-
-        /// <summary>The frameworks the core embeds in local mode. Other packages add theirs with <see cref="AddNativeSDK"/>.</summary>
-        static readonly string[] LocalCoreProducts = { "XsollaMobileSDK", "XsollaLoginSDK" };
 
         [PostProcessBuild]
         public static void OnPostProcessBuild(BuildTarget buildTarget, string buildPath)
@@ -47,8 +47,9 @@ namespace Xsolla.SDK.Editor
             string localCore = FindFramework(LocalCoreProduct);
             if (localCore != null)
             {
-                Debug.Log($"[Xsolla] iOS: embedding the local framework set from {Path.GetDirectoryName(localCore)}.");
-                AddFrameworks(buildPath, LocalCoreProducts);
+                Debug.LogWarning($"[Xsolla] iOS: embedding the local {LocalCoreProduct} from {Path.GetDirectoryName(localCore)} " +
+                                 $"in place of the Swift package {PackageVersion}. Use this for development builds only.");
+                AddFrameworks(buildPath, new[] { LocalCoreProduct });
             }
             else
             {
@@ -58,32 +59,22 @@ namespace Xsolla.SDK.Editor
         }
 
         /// <summary>
-        /// Embeds a package's own native iOS frameworks, from the local <c>&lt;product&gt;.xcframework</c> copies in its
-        /// <c>libs~</c> folder. They exist only in the local set: with the Swift package they are left out, and the
-        /// package's native bridge reports its calls as unavailable.
+        /// Embeds a package's own native iOS frameworks, from the <c>&lt;product&gt;.xcframework</c> copies in its
+        /// <c>libs~</c> folder, next to the core this post-process added. A package installed without them (a
+        /// <c>.unitypackage</c> doesn't carry <c>libs~</c>) builds without them, and its native bridge reports its calls
+        /// as unavailable.
         /// </summary>
         /// <param name="buildPath">The Xcode project folder.</param>
         /// <param name="products">Framework names without extension, as in <c>libs~/&lt;product&gt;.xcframework</c>.</param>
         internal static void AddNativeSDK(string buildPath, params string[] products)
         {
-            if (FindFramework(LocalCoreProduct) != null)
-            {
-                AddFrameworks(buildPath, products);
-                return;
-            }
-
-            foreach (string product in products)
-            {
-                string found = FindFramework(product);
-                if (found != null)
-                    Debug.LogError($"[Xsolla] iOS: {found} is built against the local framework set, but " +
-                                   $"{LocalCoreProduct}.xcframework is not installed, so the build uses the Swift package. " +
-                                   "Install the package that carries the local set, or remove the framework.");
-                else
-                    Debug.LogWarning($"[Xsolla] iOS: {product} is not in this build: it ships only with the local framework set, " +
-                                     $"and the build uses the Swift package {PackageVersion}. Its calls report that they are unavailable. " +
-                                     "A .unitypackage doesn't carry the set; install the package from its .tgz.");
-            }
+            var found = products.Where(product => FindFramework(product) != null).ToArray();
+            foreach (string product in products.Except(found))
+                Debug.LogWarning($"[Xsolla] iOS: {product}.xcframework is not installed, so it is not in this build and its " +
+                                 "calls report that they are unavailable. A .unitypackage doesn't carry it; install the " +
+                                 "package from its .tgz.");
+            if (found.Length > 0)
+                AddFrameworks(buildPath, found);
         }
 
         static void AddUrlTypes(string buildPath)
@@ -139,8 +130,7 @@ namespace Xsolla.SDK.Editor
             string frameworkSourcePath = FindFramework(product);
             if (frameworkSourcePath == null)
             {
-                Debug.LogError($"[Xsolla] iOS: {product}.xcframework not found. The local framework set needs it in a package's " +
-                               "Plugins/.../iOS/libs~ folder.");
+                Debug.LogError($"[Xsolla] iOS: {product}.xcframework not found in a package's Plugins/.../iOS/libs~ folder.");
                 return;
             }
 

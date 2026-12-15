@@ -174,10 +174,199 @@ namespace Xsolla.SDK.Login
         }
 
         /// <summary>
+        /// Signs the user in to Xsolla Login with a username or email and a password. The session is saved,
+        /// so <see cref="LoginSilently(Action{XsollaLoginToken, XsollaLoginClientError})"/> restores it later.
+        /// </summary>
+        /// <remarks>
+        /// Win/Mac/WebGL and Android; iOS completes with an error for now.
+        /// Needs an OAuth 2.0 client ID in the configuration.
+        /// On Android, one session is kept at a time: a sign-in signs the user out of the Xsolla Login widget session, and
+        /// <see cref="Login(Action{XsollaLoginToken, XsollaLoginClientError})"/>,
+        /// <see cref="LoginSilently(Action{XsollaLoginToken, XsollaLoginClientError})"/> and
+        /// <see cref="RefreshToken(XsollaLoginToken, Action{XsollaLoginToken, XsollaLoginClientError})"/> then restore and
+        /// renew the password session instead. Once it can no longer be renewed, <c>LoginSilently</c> and <c>RefreshToken</c>
+        /// complete with an error, and <c>Login</c> opens the widget. A widget sign-in signs the user out of the password
+        /// session in turn.
+        /// </remarks>
+        /// <param name="username">Username or email address.</param>
+        /// <param name="password">User password.</param>
+        /// <param name="completionHandler">Callback invoked with token or error. Its <see cref="XsollaLoginPasswordError.reason"/> names the failures an app can act on.</param>
+        public void LoginWithPassword(string username, string password, Action<XsollaLoginToken, XsollaLoginPasswordError> completionHandler) =>
+            _settingsFuture.OnComplete(
+                onError: error => completionHandler?.Invoke(null, XsollaLoginPasswordError.Message(error)),
+                onSuccess: configuration => LoginWithPassword(configuration, username, password, completionHandler)
+            );
+
+        /// <summary>
+        /// Signs the user in to Xsolla Login with a username or email and a password, using the specified configuration.
+        /// </summary>
+        /// <remarks>Same as <see cref="LoginWithPassword(string, string, Action{XsollaLoginToken, XsollaLoginPasswordError})"/>.</remarks>
+        /// <param name="configuration">The client configuration.</param>
+        /// <param name="username">Username or email address.</param>
+        /// <param name="password">User password.</param>
+        /// <param name="completionHandler">Callback invoked with token or error.</param>
+        public void LoginWithPassword(
+            XsollaClientConfiguration configuration, string username, string password,
+            Action<XsollaLoginToken, XsollaLoginPasswordError> completionHandler
+        )
+        {
+            XsollaLogger.Apply(configuration);
+
+            _loginImpl.LoginWithPassword(configuration, username, password,
+                onSuccess: token => completionHandler?.Invoke(token, null),
+                onError: error => completionHandler?.Invoke(null, error)
+            );
+        }
+
+        /// <summary>
+        /// Creates an Xsolla Login account and sends a confirmation email to the address. After the user follows
+        /// the link from the email, sign them in with <see cref="LoginWithPassword(string, string, Action{XsollaLoginToken, XsollaLoginPasswordError})"/>.
+        /// </summary>
+        /// <remarks>
+        /// Win/Mac/WebGL only for now: Android and iOS complete with an error.
+        /// Needs an OAuth 2.0 client ID in the configuration. The email is in the configuration's locale.
+        /// </remarks>
+        /// <param name="username">Username.</param>
+        /// <param name="password">User password.</param>
+        /// <param name="email">User email address.</param>
+        /// <param name="completionHandler">Callback invoked with <c>null</c> on success, or the error. Its <see cref="XsollaLoginPasswordError.reason"/> names the failures an app can act on.</param>
+        public void Register(string username, string password, string email, Action<XsollaLoginPasswordError> completionHandler) =>
+            Register(username, password, email, XsollaLoginClientRegisterArgs.Empty, completionHandler);
+
+        /// <summary>
+        /// Creates an Xsolla Login account with optional registration arguments, such as the user's consent to
+        /// personal data processing, and sends a confirmation email to the address.
+        /// </summary>
+        /// <remarks>Same as <see cref="Register(string, string, string, Action{XsollaLoginPasswordError})"/>.</remarks>
+        /// <param name="username">Username.</param>
+        /// <param name="password">User password.</param>
+        /// <param name="email">User email address.</param>
+        /// <param name="args">Optional registration arguments; <c>null</c> is the same as <see cref="XsollaLoginClientRegisterArgs.Empty"/>.</param>
+        /// <param name="completionHandler">Callback invoked with <c>null</c> on success, or the error.</param>
+        public void Register(
+            string username, string password, string email, XsollaLoginClientRegisterArgs args,
+            Action<XsollaLoginPasswordError> completionHandler
+        ) =>
+            _settingsFuture.OnComplete(
+                onError: error => completionHandler?.Invoke(XsollaLoginPasswordError.Message(error)),
+                onSuccess: configuration => Register(configuration, username, password, email, args, completionHandler)
+            );
+
+        /// <summary>
+        /// Creates an Xsolla Login account using the specified configuration.
+        /// </summary>
+        /// <remarks>Same as <see cref="Register(string, string, string, Action{XsollaLoginPasswordError})"/>.</remarks>
+        /// <param name="configuration">The client configuration.</param>
+        /// <param name="username">Username.</param>
+        /// <param name="password">User password.</param>
+        /// <param name="email">User email address.</param>
+        /// <param name="completionHandler">Callback invoked with <c>null</c> on success, or the error.</param>
+        public void Register(
+            XsollaClientConfiguration configuration, string username, string password, string email,
+            Action<XsollaLoginPasswordError> completionHandler
+        ) =>
+            Register(configuration, username, password, email, XsollaLoginClientRegisterArgs.Empty, completionHandler);
+
+        /// <summary>
+        /// Creates an Xsolla Login account with optional registration arguments, using the specified configuration.
+        /// </summary>
+        /// <remarks>Same as <see cref="Register(string, string, string, XsollaLoginClientRegisterArgs, Action{XsollaLoginPasswordError})"/>.</remarks>
+        /// <param name="configuration">The client configuration.</param>
+        /// <param name="username">Username.</param>
+        /// <param name="password">User password.</param>
+        /// <param name="email">User email address.</param>
+        /// <param name="args">Optional registration arguments; <c>null</c> is the same as <see cref="XsollaLoginClientRegisterArgs.Empty"/>.</param>
+        /// <param name="completionHandler">Callback invoked with <c>null</c> on success, or the error.</param>
+        public void Register(
+            XsollaClientConfiguration configuration, string username, string password, string email,
+            XsollaLoginClientRegisterArgs args, Action<XsollaLoginPasswordError> completionHandler
+        )
+        {
+            XsollaLogger.Apply(configuration);
+
+            _loginImpl.Register(configuration, username, password, email, args ?? XsollaLoginClientRegisterArgs.Empty,
+                onSuccess: () => completionHandler?.Invoke(null),
+                onError: completionHandler
+            );
+        }
+
+        /// <summary>
+        /// Sends the user an email with a link to reset their Xsolla Login password.
+        /// </summary>
+        /// <remarks>
+        /// Win/Mac/WebGL only for now: Android and iOS complete with an error.
+        /// The email is in the configuration's locale.
+        /// </remarks>
+        /// <param name="email">User email address.</param>
+        /// <param name="completionHandler">Callback invoked with <c>null</c> on success, or the error. Its <see cref="XsollaLoginPasswordError.reason"/> names the failures an app can act on.</param>
+        public void ResetPassword(string email, Action<XsollaLoginPasswordError> completionHandler) =>
+            _settingsFuture.OnComplete(
+                onError: error => completionHandler?.Invoke(XsollaLoginPasswordError.Message(error)),
+                onSuccess: configuration => ResetPassword(configuration, email, completionHandler)
+            );
+
+        /// <summary>
+        /// Sends the user an email with a link to reset their Xsolla Login password, using the specified configuration.
+        /// </summary>
+        /// <remarks>Same as <see cref="ResetPassword(string, Action{XsollaLoginPasswordError})"/>.</remarks>
+        /// <param name="configuration">The client configuration.</param>
+        /// <param name="email">User email address.</param>
+        /// <param name="completionHandler">Callback invoked with <c>null</c> on success, or the error.</param>
+        public void ResetPassword(
+            XsollaClientConfiguration configuration, string email,
+            Action<XsollaLoginPasswordError> completionHandler
+        )
+        {
+            XsollaLogger.Apply(configuration);
+
+            _loginImpl.ResetPassword(configuration, email,
+                onSuccess: () => completionHandler?.Invoke(null),
+                onError: completionHandler
+            );
+        }
+
+        /// <summary>
+        /// Sends the account confirmation email again, for a user who registered with
+        /// <see cref="Register(string, string, string, Action{XsollaLoginPasswordError})"/> and has not confirmed yet.
+        /// </summary>
+        /// <remarks>
+        /// Win/Mac/WebGL only for now: Android and iOS complete with an error.
+        /// Needs an OAuth 2.0 client ID in the configuration. The email is in the configuration's locale.
+        /// </remarks>
+        /// <param name="username">Username or email address.</param>
+        /// <param name="completionHandler">Callback invoked with <c>null</c> on success, or the error. Its <see cref="XsollaLoginPasswordError.reason"/> names the failures an app can act on.</param>
+        public void ResendConfirmationLink(string username, Action<XsollaLoginPasswordError> completionHandler) =>
+            _settingsFuture.OnComplete(
+                onError: error => completionHandler?.Invoke(XsollaLoginPasswordError.Message(error)),
+                onSuccess: configuration => ResendConfirmationLink(configuration, username, completionHandler)
+            );
+
+        /// <summary>
+        /// Sends the account confirmation email again, using the specified configuration.
+        /// </summary>
+        /// <remarks>Same as <see cref="ResendConfirmationLink(string, Action{XsollaLoginPasswordError})"/>.</remarks>
+        /// <param name="configuration">The client configuration.</param>
+        /// <param name="username">Username or email address.</param>
+        /// <param name="completionHandler">Callback invoked with <c>null</c> on success, or the error.</param>
+        public void ResendConfirmationLink(
+            XsollaClientConfiguration configuration, string username,
+            Action<XsollaLoginPasswordError> completionHandler
+        )
+        {
+            XsollaLogger.Apply(configuration);
+
+            _loginImpl.ResendConfirmationLink(configuration, username,
+                onSuccess: () => completionHandler?.Invoke(null),
+                onError: completionHandler
+            );
+        }
+
+        /// <summary>
         /// Signs the user out of the saved session using the default configuration.
         /// </summary>
         /// <remarks>
-        /// On Android, it signs the user out of the Xsolla Login widget session and revokes its refresh token.
+        /// On Android, it signs the user out of the Xsolla Login widget session and the email and password session, and
+        /// revokes their refresh tokens.
         /// A device ID or social session is kept: the native SDK cannot sign those out, and a device ID sign-in
         /// returns the same user anyway.
         /// On Win/Mac/WebGL, it discards the saved session and revokes its refresh token. A device ID session is kept:

@@ -14,11 +14,11 @@ namespace Xsolla.Core
 			}
 
 			XDebug.Log(settings, $"TokenAutoRefresher.Check: server rejected token; "
-				+ $"oauth2={settings.OAuthClientId > 0}, isBasedOnDeviceId={settings.XsollaToken.IsBasedOnDeviceId}, "
+				+ $"oauth2={settings.HasOAuthClientId}, isBasedOnDeviceId={settings.XsollaToken.IsBasedOnDeviceId}, "
 				+ $"hasRefreshToken={!string.IsNullOrEmpty(settings.XsollaToken.RefreshToken)}; "
 				+ $"originating error: {error}");
 
-			if (settings.OAuthClientId > 0)
+			if (settings.HasOAuthClientId)
 				TryOAuth2RefreshWithChaining(settings, onSuccess, onError);
 			else
 				TryReauth(settings, onSuccess, onError);
@@ -68,7 +68,7 @@ namespace Xsolla.Core
 		// device-ID re-auth if no eligible social claims are present.
 		internal static void TryClaimsDecayOrReauth(XsollaSettings settings, Action onSuccess, Action<Error> onError)
 		{
-			if (settings.OAuthClientId <= 0)
+			if (!settings.HasOAuthClientId)
 			{
 				XDebug.Log(settings, "TokenAutoRefresher.TryClaimsDecayOrReauth: claims decay unavailable (no OAuth2 client id); falling back to silent re-auth");
 
